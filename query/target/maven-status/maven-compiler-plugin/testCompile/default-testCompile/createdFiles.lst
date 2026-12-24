@@ -1,0 +1,4 @@
+com/labcqrs/javaspringcqrs/query/QueryApplicationTest.class
+com/labcqrs/javaspringcqrs/query/service/ProductQueryServiceTest.class
+com/labcqrs/javaspringcqrs/query/consumer/ProductConsumerTest.class
+com/labcqrs/javaspringcqrs/query/controller/ProductQueryControllerTest.class

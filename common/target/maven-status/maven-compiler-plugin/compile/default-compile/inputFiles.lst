@@ -1,0 +1,3 @@
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/domain/event/CommandEvent.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/domain/event/EventType.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/domain/event/ReviewEventPayload.java

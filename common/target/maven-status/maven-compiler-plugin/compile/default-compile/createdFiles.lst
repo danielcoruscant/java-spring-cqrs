@@ -1,0 +1,4 @@
+com/labcqrs/javaspringcqrs/common/domain/event/ReviewEventPayload$ReviewEventPayloadBuilder.class
+com/labcqrs/javaspringcqrs/common/domain/event/CommandEvent.class
+com/labcqrs/javaspringcqrs/common/domain/event/EventType.class
+com/labcqrs/javaspringcqrs/common/domain/event/ReviewEventPayload.class

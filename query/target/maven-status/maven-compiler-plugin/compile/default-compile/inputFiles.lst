@@ -1,0 +1,10 @@
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/QueryApplication.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/config/KafkaConsumerConfig.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/consumer/ProductConsumer.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/controller/ProductQueryController.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/domain/Product.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/domain/Review.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/repository/ProductCustomRepository.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/repository/ProductCustomRepositoryImpl.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/repository/ProductRepository.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/service/ProductQueryService.java

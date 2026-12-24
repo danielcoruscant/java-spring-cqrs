@@ -1,0 +1,13 @@
+com/labcqrs/javaspringcqrs/query/consumer/ProductConsumer.class
+com/labcqrs/javaspringcqrs/query/domain/Product$ProductBuilder.class
+com/labcqrs/javaspringcqrs/query/QueryApplication.class
+com/labcqrs/javaspringcqrs/query/service/ProductQueryService.class
+com/labcqrs/javaspringcqrs/query/domain/Review.class
+com/labcqrs/javaspringcqrs/query/repository/ProductCustomRepository.class
+com/labcqrs/javaspringcqrs/query/repository/ProductRepository.class
+com/labcqrs/javaspringcqrs/query/domain/Review$ReviewBuilder.class
+com/labcqrs/javaspringcqrs/query/consumer/ProductConsumer$1.class
+com/labcqrs/javaspringcqrs/query/controller/ProductQueryController.class
+com/labcqrs/javaspringcqrs/query/domain/Product.class
+com/labcqrs/javaspringcqrs/query/config/KafkaConsumerConfig.class
+com/labcqrs/javaspringcqrs/query/repository/ProductCustomRepositoryImpl.class

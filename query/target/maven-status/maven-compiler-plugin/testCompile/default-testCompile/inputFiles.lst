@@ -1,0 +1,4 @@
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/QueryApplicationTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/consumer/ProductConsumerTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/controller/ProductQueryControllerTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/service/ProductQueryServiceTest.java
