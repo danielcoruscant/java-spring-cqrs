@@ -6,9 +6,9 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.kafka.listener.DefaultErrorHandler;
-import org.springframework.util.backoff.ExponentialBackOff;
 
 import com.labcqrs.javaspringcqrs.common.delivery.RetryPolicy;
+import com.labcqrs.javaspringcqrs.query.consumer.retry.InboxBackOffExecution;
 
 /** Configura as tentativas de entrega e a recuperação de falhas na gravação da inbox. */
 @Configuration
@@ -24,9 +24,7 @@ class KafkaConsumerConfig {
     /** Repete a entrega do Kafka com espera crescente enquanto a inbox não conseguir persistir a mensagem. */
     @Bean
     DefaultErrorHandler inboxErrorHandler(RetryPolicy retry) {
-        var backoff = new ExponentialBackOff(retry.initialDelayMs(), 2);
-        backoff.setMaxInterval(retry.maxDelayMs());
-        var handler = new DefaultErrorHandler(backoff);
+        var handler = new DefaultErrorHandler(() -> new InboxBackOffExecution(retry));
         handler.setClassifications(Map.of(), true);
         return handler;
     }

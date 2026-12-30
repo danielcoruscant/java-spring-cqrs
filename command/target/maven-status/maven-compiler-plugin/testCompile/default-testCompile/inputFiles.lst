@@ -1,1 +1,6 @@
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/test/java/com/labcqrs/javaspringcqrs/command/CommandApplicationTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/test/java/com/labcqrs/javaspringcqrs/command/OutboxIntegrationTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/test/java/com/labcqrs/javaspringcqrs/command/application/ProductCommandHandlerTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/test/java/com/labcqrs/javaspringcqrs/command/application/QuarantineQueryTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/test/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/DeadLetterControllerTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/test/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/outbox/OutboxPublisherTest.java

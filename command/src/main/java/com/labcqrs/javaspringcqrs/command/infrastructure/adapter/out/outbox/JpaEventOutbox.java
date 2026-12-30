@@ -6,7 +6,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 import com.labcqrs.javaspringcqrs.command.application.port.out.EventOutbox;
 import com.labcqrs.javaspringcqrs.command.domain.Product;
-import com.labcqrs.javaspringcqrs.command.domain.ProductEvent;
+import com.labcqrs.javaspringcqrs.command.domain.event.ProductCreated;
+import com.labcqrs.javaspringcqrs.command.domain.event.ProductDeleted;
+import com.labcqrs.javaspringcqrs.command.domain.event.ProductEvent;
+import com.labcqrs.javaspringcqrs.command.domain.event.ProductUpdated;
+import com.labcqrs.javaspringcqrs.command.domain.event.ReviewCreated;
 import com.labcqrs.javaspringcqrs.common.domain.event.EventType;
 import com.labcqrs.javaspringcqrs.common.domain.event.ProductEventPayload;
 import com.labcqrs.javaspringcqrs.common.domain.event.ReviewEventPayload;
@@ -30,12 +34,12 @@ class JpaEventOutbox implements EventOutbox {
     @Transactional(propagation = Propagation.MANDATORY)
     public void append(ProductEvent event) {
         OutboxEntry entry = switch (event) {
-            case ProductEvent.Created e -> productEntry(EventType.PRODUCT_CREATED, e.product());
-            case ProductEvent.Updated e -> productEntry(EventType.PRODUCT_UPDATED, e.product());
+            case ProductCreated e -> productEntry(EventType.PRODUCT_CREATED, e.product());
+            case ProductUpdated e -> productEntry(EventType.PRODUCT_UPDATED, e.product());
             // O evento de exclusão transporta apenas o ID do produto removido.
-            case ProductEvent.Deleted e -> new OutboxEntry(e.productId(), EventType.PRODUCT_DELETED,
+            case ProductDeleted e -> new OutboxEntry(e.productId(), EventType.PRODUCT_DELETED,
                     mapper.writeValueAsString(e.productId()));
-            case ProductEvent.Reviewed e -> {
+            case ReviewCreated e -> {
                 var review = e.review();
                 var payload = new ReviewEventPayload(review.id(), review.userName(),
                         review.rating().value(), review.productId());

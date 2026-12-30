@@ -16,7 +16,7 @@ class QuarantineSliceTest {
     @Test
     void pendingDltIdentifiesTheFailedStageAndKeepsTheReplayContract() {
         var mapper = JsonMapper.builder().build();
-        var pending = new QuarantinedEvent.PendingDlt(Instant.EPOCH, 4, "TimeoutException");
+        var pending = new PendingDlt(Instant.EPOCH, 4, "TimeoutException");
         var event = new QuarantinedEvent("projection", "tp-query:0:3", "42", 1, null, 5, "InvalidRating", pending);
         var json = mapper.writeValueAsString(event);
         assertEquals(event, mapper.readValue(json, QuarantinedEvent.class));

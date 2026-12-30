@@ -11,7 +11,6 @@ import com.labcqrs.javaspringcqrs.common.domain.event.EventType;
 import com.labcqrs.javaspringcqrs.common.domain.event.ProductEventPayload;
 import com.labcqrs.javaspringcqrs.common.domain.event.ReviewEventPayload;
 
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 class DeadLetterTest {
@@ -26,7 +25,7 @@ class DeadLetterTest {
         var decoded = mapper.readValue(mapper.writeValueAsString(letter), DeadLetter.class);
         assertEquals(letter, decoded);
         assertEquals(event, mapper.readValue(decoded.originalMessage(),
-                new TypeReference<CommandEvent<ProductEventPayload>>() {}));
+                mapper.getTypeFactory().constructParametricType(CommandEvent.class, ProductEventPayload.class)));
     }
 
     @Test
@@ -38,7 +37,8 @@ class DeadLetterTest {
 
         var decoded = mapper.readValue(mapper.writeValueAsString(letter), DeadLetter.class);
         assertEquals("tp-query:1:82", decoded.sourceId());
-        CommandEvent<ReviewEventPayload> original = mapper.readValue(decoded.originalMessage(), new TypeReference<>() {});
+        CommandEvent<ReviewEventPayload> original = mapper.readValue(decoded.originalMessage(),
+                mapper.getTypeFactory().constructParametricType(CommandEvent.class, ReviewEventPayload.class));
         assertEquals(event, original);
         assertEquals(decoded.productKey(), original.payload().productId().toString());
     }

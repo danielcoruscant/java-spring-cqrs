@@ -223,6 +223,28 @@ class ProductProjectionTest {
     }
 
     @Test
+    void readsExistingPendingDltWithLegacyTypeHint(@Autowired MongoTemplate mongo,
+            @Autowired ObjectMapper mapper) throws Exception {
+        var records = mongo.getCollection("projection_inbox");
+        var id = "tp-query:2:74";
+        var pending = new Document("since", new java.util.Date()).append("failures", 3)
+                .append("error", "TimeoutException")
+                .append("_class", "com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent$PendingDlt");
+        records.insertOne(new Document("_id", id).append("productKey", "74").append("offset", 74L)
+                .append("attempts", 3).append("pendingDlt", pending));
+        try {
+            var response = list("offset=0&limit=20&productId=74", "admin-test");
+            assertEquals(200, response.statusCode());
+            var item = mapper.readTree(response.body()).get("content").get(0);
+            assertEquals(id, item.get("sourceId").asString());
+            assertEquals(3, item.get("pendingDlt").get("failures").asInt());
+            assertEquals("TimeoutException", item.get("pendingDlt").get("error").asString());
+        } finally {
+            records.deleteOne(new Document("_id", id));
+        }
+    }
+
+    @Test
     void pagesQuarantinedProjectionsWithoutReadingPayloads(@Autowired MongoTemplate mongo,
             @Autowired ObjectMapper mapper) throws Exception {
         assertEquals(401, list("offset=0&limit=10", "wrong").statusCode());

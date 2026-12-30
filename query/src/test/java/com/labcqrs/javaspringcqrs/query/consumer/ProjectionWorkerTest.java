@@ -75,7 +75,8 @@ class ProjectionWorkerTest {
         assertEquals(1, failed.dltFailures);
         assertEquals(3, failed.attempts);
         assertNull(failed.deadLetteredAt);
-        assertTrue(!failed.nextAttemptAt.isBefore(before.plusSeconds(1)));
+        assertTrue(!failed.nextAttemptAt.isBefore(before.plusMillis(500)));
+        assertTrue(!failed.nextAttemptAt.isAfter(Instant.now().plusSeconds(1)));
 
         worker.drain();
         assertNotNull(failed.deadLetteredAt);

@@ -10,6 +10,7 @@ import com.labcqrs.javaspringcqrs.command.application.QuarantineQuery;
 import com.labcqrs.javaspringcqrs.command.application.ReplayHandler;
 import com.labcqrs.javaspringcqrs.command.application.port.in.CommandBus;
 import com.labcqrs.javaspringcqrs.command.application.port.out.EventOutbox;
+import com.labcqrs.javaspringcqrs.command.application.port.out.ProductCreationRequests;
 import com.labcqrs.javaspringcqrs.command.application.port.out.ProductStore;
 import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayOutbox;
 import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayProjection;
@@ -40,10 +41,11 @@ class CommandConfiguration {
         return new ReplayHandler(outbox, projections);
     }
 
-    /** Executa a alteração de negócio e a inclusão do evento na outbox na mesma transação. */
+    /** Reserva a chave, grava o produto e inclui o evento na outbox na mesma transação. */
     @Bean
-    CommandBus commandBus(ProductStore products, EventOutbox outbox, TransactionTemplate transactions) {
-        var handler = new ProductCommandHandler(products, outbox);
+    CommandBus commandBus(ProductStore products, EventOutbox outbox, ProductCreationRequests requests,
+            TransactionTemplate transactions) {
+        var handler = new ProductCommandHandler(products, outbox, requests);
         return command -> transactions.executeWithoutResult(status -> handler.execute(command));
     }
 }

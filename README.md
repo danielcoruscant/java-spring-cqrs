@@ -29,7 +29,7 @@ java -jar query/target/java-spring-cqrs-query-0.0.1-SNAPSHOT.jar
 
 | Método | Caminho | Operação |
 | --- | --- | --- |
-| POST | `/api/v1/products` | Cria um produto com nome, descrição, imagem e valor |
+| POST | `/api/v1/products` | Cria um produto com nome, descrição, imagem e valor. Exige `Idempotency-Key` |
 | PUT | `/api/v1/products/{id}` | Atualiza o produto identificado pela rota |
 | DELETE | `/api/v1/products/{id}` | Exclui o produto e suas avaliações |
 | POST | `/api/v1/reviews` | Registra `productId`, `userName` e `rating` de 0 a 5 |
@@ -38,12 +38,46 @@ java -jar query/target/java-spring-cqrs-query-0.0.1-SNAPSHOT.jar
 | GET | `/api/v1/products/query` | Lista os produtos, com filtro opcional `?name=...` |
 | GET | `/api/v1/products/query/{id}` | Consulta um produto e suas avaliações |
 
+## Criação idempotente de produtos
+
+O cabeçalho `Idempotency-Key` é **obrigatório** em `POST /api/v1/products`.
+Gere uma chave por criação e reutilize-a se precisar repetir o pedido,
+por exemplo após perder a resposta por timeout. Sem a chave, a API responde
+com `400` e não grava o produto nem o evento.
+
+```sh
+curl -i http://localhost:8080/api/v1/products \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: 645216ff-0883-4619-b44f-0a22a3ea33a3' \
+  -d '{"name":"Caneca","description":"Cerâmica","imageUrl":"caneca.jpg","value":25.00}'
+```
+
+| Situação | Resposta | Efeito |
+| --- | --- | --- |
+| Primeira chamada válida | `201` sem corpo | Grava um produto e um evento |
+| Mesma chave e mesmos dados, inclusive em chamadas concorrentes | `201` sem corpo | Mantém a criação original |
+| Mesma chave e outros dados válidos | `409` | Preserva a criação original |
+| Chave ausente, vazia, repetida no cabeçalho ou fora do formato | `400` | Nenhuma gravação |
+
+Envie uma única chave de 1 a 128 caracteres no formato `[A-Za-z0-9._:-]+`.
+Maiúsculas e minúsculas são distintas. A comparação usa nome, descrição,
+imagem e valor. A ordem dos campos do JSON e zeros decimais à direita
+(`25` e `25.00`) são indiferentes.
+
+O Hibernate cria a tabela `product_creation_requests` com `ddl-auto=update`.
+A chave primária contém o hash da chave HTTP. A tabela guarda também o hash dos
+dados e um identificador da tentativa que obteve a reserva. A transação inclui
+a reserva, o produto e o evento. Se ela falhar, a chave fica livre para uma
+nova tentativa. As chaves são globais para essa rota e não expiram, mesmo
+após excluir o produto ou publicar o evento. Use um UUID novo para cada
+criação independente.
+
 ## Organização
 
 - **Escrita** — O controlador REST envia comandos pela porta `CommandBus`.
   O `ProductCommandHandler` coordena o agregado `Product`, a entidade `Review`
   e o objeto de valor `Rating`. O domínio depende apenas de Java. A aplicação usa também os contratos de consulta do módulo `common`.
-  A infraestrutura implementa as portas `ProductStore` e `EventOutbox` e
+  A infraestrutura implementa as portas `ProductStore`, `ProductCreationRequests` e `EventOutbox` e
   delimita a transação em `CommandConfiguration`.
 - **Leitura** — O controlador consulta o `ProductQueryService` e o repositório.
   A `ProjectionInbox` registra as mensagens no MongoDB. O `ProjectionWorker`
@@ -51,6 +85,27 @@ java -jar query/target/java-spring-cqrs-query-0.0.1-SNAPSHOT.jar
   cada mudança de forma atômica.
 - **Contratos** — O módulo `common` contém os tipos de evento e seus dados
   de integração, o contrato da DLT e a política de retry. As entidades JPA ficam no adaptador de persistência.
+
+### Onde encontrar os tipos
+
+Cada tipo declarado no código tem seu próprio arquivo Java. Os pacotes seguem
+a responsabilidade do tipo na aplicação. Os caminhos abaixo são relativos a
+`com.labcqrs.javaspringcqrs`.
+
+| Pacote | Responsabilidade |
+| --- | --- |
+| `command.application.port.in.command` | Comandos aceitos pelo `CommandBus`, como `CreateProduct` e `CreateReview` |
+| `command.domain.event` | Eventos de domínio, como `ProductCreated` e `ReviewCreated` |
+| `command.infrastructure.adapter.in.rest.request` | Corpos das requisições HTTP e validações de entrada |
+| `command.application.port.out` | Portas de saída, incluindo `QuarantineSource` para a consulta de falhas |
+| `command.application.dto` | Resultado paginado da consulta de quarentena, `QuarantinePage` |
+| `command.infrastructure.adapter.out.outbox.dto` | Colunas da consulta JPA representadas por `OutboxQuarantineRow` |
+| `common.delivery` | Contratos compartilhados de entrega, incluindo `PendingDlt` |
+| `query.consumer.retry` | Contagem de falhas e espera entre tentativas de gravação na inbox |
+
+As interfaces seladas `Command` e `ProductEvent` declaram as implementações
+permitidas em seus respectivos pacotes. O adaptador `JpaEventOutbox` converte
+os eventos de domínio em contratos de integração de `common.domain.event`.
 
 ## Entrega, reprocessamento e operação
 
@@ -79,15 +134,23 @@ java -jar query/target/java-spring-cqrs-query-0.0.1-SNAPSHOT.jar
 | --- | ---: | --- |
 | `delivery.retry.max-attempts` | 5 | Total de tentativas por etapa, incluindo a primeira |
 | `delivery.retry.max-dlt-attempts` | 5 | Total de tentativas de envio à DLT por ciclo, incluindo a primeira. Configure `DLT_MAX_ATTEMPTS` em cada serviço. |
-| `delivery.retry.initial-delay-ms` | 1000 | Espera inicial em milissegundos |
+| `delivery.retry.initial-delay-ms` | 1000 | Teto da primeira espera em milissegundos |
 | `delivery.retry.max-delay-ms` | 30000 | Limite por intervalo |
-| `outbox.poll-delay-ms` | 1000 | Intervalo entre ciclos de publicação |
+| `outbox.poll-delay-ms` | 250 | Intervalo entre ciclos de publicação |
 | `outbox.batch-size` | 100 | Máximo de tentativas por ciclo em cada instância do publicador |
 | `projection.poll-delay-ms` | 250 | Intervalo entre ciclos da projeção |
 
-Os intervalos mínimos são 1, 2, 4 e 8 segundos. Cada ciclo usa até 100
-registros na outbox por padrão e até 100 produtos na projeção. A espera fica registrada
-em `nextAttemptAt` no MongoDB ou `next_attempt_at` no MySQL.
+A cada falha, o backoff exponencial com jitter sorteia uma espera entre 50%
+e 100% do intervalo, arredondando o limite inferior para cima em milissegundos.
+Com os padrões, as faixas são 0,5–1 s, 1–2 s, 2–4 s e 4–8 s. O sorteio continua
+mesmo ao atingir o teto de 30 s, com esperas de 15–30 s. A política vale para
+a outbox, a projeção, os reenvios à DLT e as falhas de gravação na inbox.
+
+O horário de elegibilidade fica em `nextAttemptAt` no MongoDB ou
+`next_attempt_at` no MySQL. A tentativa ocorre em um ciclo posterior a esse
+horário. O intervalo padrão de 250 ms distribui as primeiras tentativas por
+vários ciclos. Cada ciclo processa até 100 eventos na outbox por padrão e
+até 100 produtos na projeção.
 
 ### Publicadores concorrentes
 
@@ -116,7 +179,7 @@ com a mesma chave. O JSON contém `stage` (`outbox` ou `projection`), `sourceId`
 `productKey`, `attempts`, `error` (classe da exceção), `originalMessage` e `replayVersion`.
 Se o JSON da outbox estiver corrompido, o campo `originalMessage` contém o payload bruto.
 O envio à DLT tem seu próprio contador. O padrão é de cinco tentativas no total,
-com esperas mínimas de 1, 2, 4 e 8 segundos. O limite precisa ser positivo e conta
+com as mesmas faixas de espera e um novo sorteio a cada falha. O limite precisa ser positivo e conta
 chamadas da aplicação, independentemente das retentativas internas do produtor Kafka.
 Após o ACK, `deadLetteredAt` registra a confirmação. Se a última tentativa também
 falhar, a aplicação suspende os envios automáticos e registra uma pendência manual.

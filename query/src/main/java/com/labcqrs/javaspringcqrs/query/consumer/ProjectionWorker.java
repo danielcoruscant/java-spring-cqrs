@@ -12,7 +12,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import com.labcqrs.javaspringcqrs.common.delivery.DeadLetter;
-import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent.PendingDlt;
+import com.labcqrs.javaspringcqrs.common.delivery.PendingDlt;
 import com.labcqrs.javaspringcqrs.common.delivery.RetryPolicy;
 
 import jakarta.annotation.PostConstruct;

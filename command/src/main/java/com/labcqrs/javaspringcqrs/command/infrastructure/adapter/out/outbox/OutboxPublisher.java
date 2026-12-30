@@ -53,7 +53,7 @@ public class OutboxPublisher {
      * Processa até o limite do lote, um evento por transação. Encerra o ciclo quando não há registros
      * disponíveis.
      */
-    @Scheduled(fixedDelayString = "${outbox.poll-delay-ms:1000}")
+    @Scheduled(fixedDelayString = "${outbox.poll-delay-ms:250}")
     public void publishPending() {
         for (int i = 0; i < batchSize; i++) {
             var found = transactions.execute(status -> {

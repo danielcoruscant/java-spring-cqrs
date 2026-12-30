@@ -11,12 +11,14 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.labcqrs.javaspringcqrs.command.application.dto.QuarantinePage;
+import com.labcqrs.javaspringcqrs.command.application.port.out.QuarantineSource;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent;
 
 class QuarantineQueryTest {
-    private final QuarantineQuery.Source outbox = mock(QuarantineQuery.Source.class);
-    private final QuarantineQuery.Source projection = mock(QuarantineQuery.Source.class);
+    private final QuarantineSource outbox = mock(QuarantineSource.class);
+    private final QuarantineSource projection = mock(QuarantineSource.class);
     private final QuarantineQuery query = new QuarantineQuery(outbox, projection);
 
     @Test
@@ -33,16 +35,16 @@ class QuarantineQueryTest {
         when(projection.fetch(null, 0, 1)).thenReturn(new QuarantineSlice(List.of(fourth), 2));
         when(projection.fetch(null, 1, 2)).thenReturn(new QuarantineSlice(List.of(fifth), 2));
 
-        assertEquals(new QuarantineQuery.Page(List.of(first, second), 0, 2, 5, 3), query.list(null, null, 0, 2));
-        assertEquals(new QuarantineQuery.Page(List.of(third, fourth), 1, 2, 5, 3), query.list(null, null, 1, 2));
-        assertEquals(new QuarantineQuery.Page(List.of(fifth), 2, 2, 5, 3), query.list(null, null, 2, 2));
+        assertEquals(new QuarantinePage(List.of(first, second), 0, 2, 5, 3), query.list(null, null, 0, 2));
+        assertEquals(new QuarantinePage(List.of(third, fourth), 1, 2, 5, 3), query.list(null, null, 1, 2));
+        assertEquals(new QuarantinePage(List.of(fifth), 2, 2, 5, 3), query.list(null, null, 2, 2));
     }
 
     @Test
     void filtersBeforePagingAndSkipsUnusedSource() {
         when(projection.fetch(42, 20, 10)).thenReturn(new QuarantineSlice(List.of(), 1));
         var result = query.list("projection", 42, 2, 10);
-        assertEquals(new QuarantineQuery.Page(List.of(), 2, 10, 1, 1), result);
+        assertEquals(new QuarantinePage(List.of(), 2, 10, 1, 1), result);
         verifyNoInteractions(outbox);
     }
 

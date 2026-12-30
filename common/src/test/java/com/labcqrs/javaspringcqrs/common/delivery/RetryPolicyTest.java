@@ -2,6 +2,9 @@ package com.labcqrs.javaspringcqrs.common.delivery;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
@@ -9,13 +12,27 @@ class RetryPolicyTest {
     @Test
     void doublesUntilCappedAndNeverOverflows() {
         var policy = new RetryPolicy(5, 1000, 30000);
-        assertEquals(1000, policy.delayMs(1));
-        assertEquals(2000, policy.delayMs(2));
-        assertEquals(4000, policy.delayMs(3));
-        assertEquals(8000, policy.delayMs(4));
-        assertEquals(30000, policy.delayMs(6));
-        assertEquals(30000, policy.delayMs(Integer.MAX_VALUE));
-        assertEquals(Long.MAX_VALUE, new RetryPolicy(1, Long.MAX_VALUE - 1, Long.MAX_VALUE).delayMs(2));
+        assertJitter(policy, 1, 1000);
+        assertJitter(policy, 2, 2000);
+        assertJitter(policy, 3, 4000);
+        assertJitter(policy, 4, 8000);
+        assertJitter(policy, 6, 30000);
+        assertJitter(policy, Integer.MAX_VALUE, 30000);
+        assertJitter(new RetryPolicy(1, Long.MAX_VALUE - 1, Long.MAX_VALUE), 2, Long.MAX_VALUE);
+        assertJitter(new RetryPolicy(1, 3, 3), 1, 3);
+        assertEquals(1, new RetryPolicy(1, 1, 1).delayMs(Integer.MAX_VALUE));
+    }
+
+    private void assertJitter(RetryPolicy policy, int failures, long ceiling) {
+        var random = new Random(42);
+        long first = policy.delayMs(failures, random);
+        boolean varied = false;
+        for (int i = 0; i < 100; i++) {
+            long delay = policy.delayMs(failures, random);
+            assertTrue(delay >= ceiling - ceiling / 2 && delay <= ceiling);
+            varied |= delay != first;
+        }
+        assertTrue(varied);
     }
 
     @Test

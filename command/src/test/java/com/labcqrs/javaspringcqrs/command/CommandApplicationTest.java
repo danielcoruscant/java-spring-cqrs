@@ -16,6 +16,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +59,7 @@ class CommandApplicationTest {
 
     @BeforeEach
     void clear() {
+        db.update("delete from product_creation_requests");
         db.update("delete from pending_dlt_events");
         db.update("delete from reviews");
         db.update("delete from products");
@@ -66,8 +68,8 @@ class CommandApplicationTest {
 
     @Test
     void writesAllCommandsAndOutboxInOrderWithoutContactingKafka() throws Exception {
-        assertEquals(400, request("POST", "products", "{}"));
-        assertEquals(201, request("POST", "products", PRODUCT));
+        assertEquals(400, request("POST", "products", "{}", "invalid-body"));
+        assertEquals(201, createProduct());
         int id = db.queryForObject("select id from products", Integer.class);
         assertEquals(200, request("PUT", "products/" + id, PRODUCT.replace("Product", "Updated")));
         assertEquals("Updated", db.queryForObject("select name from products", String.class));
@@ -86,20 +88,67 @@ class CommandApplicationTest {
     }
 
     @Test
-    void outboxFailureRollsBackProduct() throws Exception {
+    void replaysOnlyEquivalentProductsAndKeepsKeysAfterPublication() throws Exception {
+        String key = "Product-1";
+        assertEquals(201, request("POST", "products", PRODUCT, key));
+        when(kafka.send(eq("tp-query"), anyString(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        publisher.publishPending();
+        String reordered = """
+                {"value":10.00,"imageUrl":"image","description":"Description","name":"Product"}
+                """;
+        assertEquals(201, request("POST", "products", reordered, key));
+        for (String changed : List.of(PRODUCT.replace("Product", "Other"),
+                PRODUCT.replace("Description", "Other"), PRODUCT.replace("\"image\"", "\"other\""),
+                PRODUCT.replace(":10", ":11"))) {
+            assertEquals(409, request("POST", "products", changed, key));
+        }
+        assertEquals(1, db.queryForObject("select count(*) from products", Integer.class));
+        assertEquals(0, db.queryForObject("select count(*) from outbox_events", Integer.class));
+        assertEquals(201, request("POST", "products", PRODUCT, "product-1"));
+        assertEquals(2, db.queryForObject("select count(*) from products", Integer.class));
+        assertEquals(2, db.queryForObject("select count(*) from product_creation_requests", Integer.class));
+    }
+
+    @Test
+    void missingKeyRejectsCreationBeforeAnyWrite() throws Exception {
+        assertEquals(400, request("POST", "products", PRODUCT));
+        assertEquals(0, db.queryForObject("select count(*) from products", Integer.class));
+        assertEquals(0, db.queryForObject("select count(*) from outbox_events", Integer.class));
+        assertEquals(0, db.queryForObject("select count(*) from product_creation_requests", Integer.class));
+        verifyNoInteractions(kafka);
+    }
+
+    @Test
+    void invalidKeysDoNotWriteAnything() throws Exception {
+        for (String key : List.of("", "a b", "a,b", "x".repeat(129))) {
+            assertEquals(400, request("POST", "products", PRODUCT, key));
+        }
+        assertEquals(400, request("POST", "products", PRODUCT, "one", "two"));
+        assertEquals(0, db.queryForObject("select count(*) from products", Integer.class));
+        assertEquals(0, db.queryForObject("select count(*) from product_creation_requests", Integer.class));
+        assertEquals(201, request("POST", "products", PRODUCT, "x".repeat(128)));
+    }
+
+    @Test
+    void outboxFailureRollsBackProductAndKey() throws Exception {
         db.execute("alter table outbox_events add constraint reject_event check (product_id < 0)");
         try {
-            assertEquals(500, request("POST", "products", PRODUCT));
+            assertEquals(500, request("POST", "products", PRODUCT, "retry"));
+            assertEquals(0, db.queryForObject("select count(*) from product_creation_requests", Integer.class));
             assertEquals(0, db.queryForObject("select count(*) from products", Integer.class));
             assertEquals(0, db.queryForObject("select count(*) from outbox_events", Integer.class));
         } finally {
             db.execute("alter table outbox_events drop constraint reject_event");
         }
+        assertEquals(201, request("POST", "products", PRODUCT, "retry"));
+        assertEquals(1, db.queryForObject("select count(*) from products", Integer.class));
+        assertEquals(1, db.queryForObject("select count(*) from outbox_events", Integer.class));
     }
 
     @Test
     void retriesSameEventAfterBrokerFailureAndRemovesOnlyOnAck() throws Exception {
-        assertEquals(201, request("POST", "products", PRODUCT));
+        assertEquals(201, createProduct());
         var key = db.queryForObject("select id from products", String.class);
         when(kafka.send(eq("tp-query"), eq(key), anyString()))
                 .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("offline")))
@@ -120,10 +169,10 @@ class CommandApplicationTest {
 
     @Test
     void failedHeadIsolatesOnlyItsProductEvenWhenDltIsDown() throws Exception {
-        assertEquals(201, request("POST", "products", PRODUCT));
+        assertEquals(201, createProduct());
         var key = db.queryForObject("select id from products", String.class);
         assertEquals(200, request("PUT", "products/" + key, PRODUCT));
-        assertEquals(201, request("POST", "products", PRODUCT));
+        assertEquals(201, createProduct());
         var healthy = db.queryForObject("select max(id) from products", String.class);
         when(kafka.send(eq("tp-query"), eq(key), anyString()))
                 .thenThrow(new IllegalStateException("broker"))
@@ -189,7 +238,7 @@ class CommandApplicationTest {
 
     @Test
     void listsUnacknowledgedDltFailureAndReplaysTheOriginalEventOnce() throws Exception {
-        assertEquals(201, request("POST", "products", PRODUCT));
+        assertEquals(201, createProduct());
         String key = db.queryForObject("select id from products", String.class);
         long source = db.queryForObject("select id from outbox_events", Long.class);
         assertEquals(200, request("PUT", "products/" + key, PRODUCT));
@@ -235,7 +284,7 @@ class CommandApplicationTest {
 
     @Test
     void quarantinesCorruptOutboxPayloadEvenWhenJsonParsingFails() throws Exception {
-        assertEquals(201, request("POST", "products", PRODUCT));
+        assertEquals(201, createProduct());
         var key = db.queryForObject("select id from products", String.class);
         db.update("update outbox_events set payload = '{broken'");
         when(kafka.send(eq("tp-query.DLT"), eq(key), anyString()))
@@ -270,7 +319,7 @@ class CommandApplicationTest {
         assertEquals(400, replay("""
                 {"stage":"outbox","sourceId":"tp-query:0:1","productKey":"1"}
                 """));
-        assertEquals(201, request("POST", "products", PRODUCT));
+        assertEquals(201, createProduct());
         var product = db.queryForObject("select id from products", Integer.class);
         assertEquals(200, request("PUT", "products/" + product, PRODUCT));
         var id = db.queryForObject("select max(id) from outbox_events", Long.class);
@@ -290,7 +339,7 @@ class CommandApplicationTest {
             assertEquals(400, list(bad, "admin-test").statusCode());
         }
         for (int i = 0; i < 3; i++) {
-            assertEquals(201, request("POST", "products", PRODUCT));
+            assertEquals(201, createProduct());
         }
         var products = db.queryForList("select id from products order by id", Integer.class);
         db.update("update outbox_events set dead_lettered_at=current_timestamp where product_id <> ?", products.getLast());
@@ -332,12 +381,19 @@ class CommandApplicationTest {
         assertFalse(properties.containsProperty("spring.mongodb.uri"));
     }
 
-    private int request(String method, String path, String body) throws Exception {
+    private int createProduct() throws Exception {
+        return request("POST", "products", PRODUCT, UUID.randomUUID().toString());
+    }
+
+    private int request(String method, String path, String body, String... keys) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/" + path))
                 .header("Content-Type", "application/json")
-                .method(method, HttpRequest.BodyPublishers.ofString(body)).build();
+                .method(method, HttpRequest.BodyPublishers.ofString(body));
+        for (String key : keys) {
+            request.header("Idempotency-Key", key);
+        }
         try (var client = HttpClient.newHttpClient()) {
-            return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+            return client.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
         }
     }
 }

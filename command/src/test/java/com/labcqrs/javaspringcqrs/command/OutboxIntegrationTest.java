@@ -1,5 +1,6 @@
 package com.labcqrs.javaspringcqrs.command;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -12,7 +13,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.never;
 
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -27,6 +33,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
@@ -40,15 +47,18 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-import com.labcqrs.javaspringcqrs.command.application.port.in.Command;
 import com.labcqrs.javaspringcqrs.command.application.port.in.CommandBus;
+import com.labcqrs.javaspringcqrs.command.application.port.in.command.CreateProduct;
+import com.labcqrs.javaspringcqrs.command.application.port.in.command.CreateReview;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxPublisher;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxQuarantine;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxReplay;
 
+import jakarta.persistence.EntityManager;
 import tools.jackson.databind.ObjectMapper;
 
-@SpringBootTest(properties = { "outbox.scheduling.enabled=false", "outbox.batch-size=1",
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "outbox.scheduling.enabled=false", "outbox.batch-size=1",
         "delivery.retry.max-dlt-attempts=2", "delivery.retry.initial-delay-ms=30000" })
 @EmbeddedKafka(partitions = 1, topics = "tp-query", bootstrapServersProperty = "spring.kafka.bootstrap-servers")
 @Testcontainers(disabledWithoutDocker = true)
@@ -77,6 +87,7 @@ class OutboxIntegrationTest {
 
     @BeforeEach
     void clearDatabase() {
+        db.update("delete from product_creation_requests");
         db.update("delete from pending_dlt_events");
         db.update("delete from outbox_events");
         db.update("delete from reviews");
@@ -92,15 +103,59 @@ class OutboxIntegrationTest {
         return consumer;
     }
 
+    @ParameterizedTest(name = "one product per key, conflicting data = {0}")
+    @ValueSource(booleans = { false, true })
+    void concurrentCreationReservesOneKeyAndPublishesOnce(boolean conflict, @LocalServerPort int port)
+            throws Exception {
+        var uri = URI.create("http://localhost:" + port + "/api/v1/products");
+        var start = new CountDownLatch(1);
+        try (var client = HttpClient.newHttpClient(); var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var calls = java.util.stream.IntStream.range(0, 8).mapToObj(i -> pool.submit(() -> {
+                String name = conflict && i % 2 == 1 ? "B" : "A";
+                String body = """
+                        {"name":"%s","description":"Description","imageUrl":"image","value":10}
+                        """.formatted(name);
+                var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(15))
+                        .header("Content-Type", "application/json").header("Idempotency-Key", "create-1")
+                        .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                start.await();
+                return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+            })).toList();
+            start.countDown();
+            var statuses = new ArrayList<Integer>();
+            for (var call : calls) {
+                statuses.add(call.get(20, TimeUnit.SECONDS));
+            }
+            String winner = db.queryForObject("select name from products", String.class);
+            for (int i = 0; i < statuses.size(); i++) {
+                String requested = conflict && i % 2 == 1 ? "B" : "A";
+                assertEquals(winner.equals(requested) ? 201 : 409, statuses.get(i));
+            }
+        }
+        assertEquals(1, db.queryForObject("select count(*) from product_creation_requests", Integer.class));
+        assertEquals(1, db.queryForObject("select count(*) from outbox_events", Integer.class));
+        try (var consumer = newConsumer()) {
+            publisher.publishPending();
+            publisher.publishPending();
+            var records = KafkaTestUtils.getRecords(consumer, Duration.ofSeconds(10), 1);
+            assertEquals(1, records.count());
+            var event = mapper.readTree(records.iterator().next().value());
+            assertEquals("PRODUCT_CREATED", event.get("eventType").asString());
+            assertEquals(db.queryForObject("select id from products", Integer.class),
+                    event.get("payload").get("id").asInt());
+            assertEquals(0, db.queryForObject("select count(*) from outbox_events", Integer.class));
+        }
+    }
+
     @ParameterizedTest(name = "skips locked product, other product available = {0}")
     @ValueSource(booleans = { true, false })
     void concurrentPublisherSkipsLockedHeadAndItsSuccessor(boolean otherProduct) throws Exception {
-        commands.execute(new Command.CreateProduct("A", "Description", "image", BigDecimal.TEN));
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.TEN));
         int a = db.queryForObject("select id from products", Integer.class);
-        commands.execute(new Command.CreateReview(a, "User", 5));
+        commands.execute(new CreateReview(a, "User", 5));
         var ids = db.queryForList("select id from outbox_events order by id", Long.class);
         if (otherProduct) {
-            commands.execute(new Command.CreateProduct("B", "Description", "image", BigDecimal.ONE));
+            commands.execute(new CreateProduct("B", "Description", "image", BigDecimal.ONE));
         }
 
         // Pause A1 inside its transaction, before sending to the real broker.
@@ -144,9 +199,36 @@ class OutboxIntegrationTest {
     }
 
     @Test
+    void ackBeforeCommitStillBlocksOnlyTheSameProduct(@Autowired TransactionTemplate transactions,
+            @Autowired EntityManager entities) throws Exception {
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.TEN));
+        int a = db.queryForObject("select id from products", Integer.class);
+        commands.execute(new CreateReview(a, "User", 5));
+        commands.execute(new CreateProduct("B", "Description", "image", BigDecimal.ONE));
+        var ids = db.queryForList("select id from outbox_events order by id", Long.class);
+
+        try (var consumer = newConsumer(); var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            transactions.executeWithoutResult(status -> {
+                publisher.publishPending();
+                // A1 já recebeu ACK e o DELETE foi executado, mas o commit ainda está pendente.
+                entities.flush();
+                var second = pool.submit(publisher::publishPending);
+                assertDoesNotThrow(() -> second.get(10, TimeUnit.SECONDS));
+            });
+            assertEquals(List.of(ids.get(1)), db.queryForList("select id from outbox_events", Long.class));
+            publisher.publishPending();
+
+            var records = KafkaTestUtils.getRecords(consumer, Duration.ofSeconds(10), 3)
+                    .records(new TopicPartition("tp-query", 0));
+            assertEquals(List.of(ids.getFirst(), ids.getLast(), ids.get(1)), records.stream()
+                    .map(record -> mapper.readTree(record.value()).get("eventId").asLong()).toList());
+        }
+    }
+
+    @Test
     void manualHoldRollsBackWithTheOutboxTransaction(@Autowired TransactionTemplate transactions,
             @Autowired OutboxQuarantine quarantine) {
-        commands.execute(new Command.CreateProduct("A", "Description", "image", BigDecimal.ONE));
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
         // A row left by an older deployment already exceeded the new budget.
         db.update("update outbox_events set attempts=5, dlt_failures=6");
         transactions.executeWithoutResult(status -> {
@@ -164,17 +246,17 @@ class OutboxIntegrationTest {
     @Test
     void persistsFailedDltAndKeepsSuccessorsBlockedUntilManualReplay(@Autowired OutboxReplay replay,
             @Autowired OutboxQuarantine quarantine) throws Exception {
-        commands.execute(new Command.CreateProduct("A", "Description", "image", BigDecimal.ONE));
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
         int id = db.queryForObject("select id from products", Integer.class);
         long source = db.queryForObject("select id from outbox_events", Long.class);
         db.update("update outbox_events set attempts=5, last_error='original'");
-        commands.execute(new Command.CreateReview(id, "User", 5));
+        commands.execute(new CreateReview(id, "User", 5));
         doThrow(new IllegalStateException("offline")).when(kafka).send(eq("tp-query.DLT"), any(), any());
         publisher.publishPending();
         assertEquals(0, quarantine.fetch(id, 0, 20).totalElements());
         db.update("update outbox_events set next_attempt_at=null where id=?", source);
         publisher.publishPending();
-        commands.execute(new Command.CreateProduct("B", "Description", "image", BigDecimal.ONE));
+        commands.execute(new CreateProduct("B", "Description", "image", BigDecimal.ONE));
         publisher.publishPending();
         publisher.publishPending();
         verify(kafka, times(2)).send(eq("tp-query.DLT"), any(), any());
@@ -194,9 +276,9 @@ class OutboxIntegrationTest {
     @Test
     void sendsPersistedEventsWithProductKeyInOrder(@Autowired OutboxReplay replay,
             @Autowired OutboxQuarantine quarantine) throws Exception {
-        commands.execute(new Command.CreateProduct("Product", "Description", "image", new BigDecimal("12.34")));
+        commands.execute(new CreateProduct("Product", "Description", "image", new BigDecimal("12.34")));
         int id = db.queryForObject("select id from products", Integer.class);
-        commands.execute(new Command.CreateReview(id, "User", 5));
+        commands.execute(new CreateReview(id, "User", 5));
         var ids = db.queryForList("select id from outbox_events order by id", Long.class);
         assertEquals(2, ids.size());
 

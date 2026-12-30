@@ -8,7 +8,6 @@ import com.labcqrs.javaspringcqrs.common.domain.event.ReviewEventPayload;
 import com.labcqrs.javaspringcqrs.query.service.ProductProjectionService;
 
 import lombok.RequiredArgsConstructor;
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -24,7 +23,8 @@ public class ProductConsumer {
      * nova tentativa.
      */
     public void processProductMessage(String key, String message) {
-        CommandEvent<JsonNode> event = mapper.readValue(message, new TypeReference<>() {});
+        var eventType = mapper.getTypeFactory().constructParametricType(CommandEvent.class, JsonNode.class);
+        CommandEvent<JsonNode> event = mapper.readValue(message, eventType);
         var payload = event.payload();
         // A chave define a ordem de processamento e precisa identificar o mesmo produto do evento.
         if (!key.equals(productKey(payload))) {

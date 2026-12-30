@@ -16,6 +16,7 @@ import org.springframework.web.client.RestClientException;
 
 import com.labcqrs.javaspringcqrs.command.application.QuarantineQuery;
 import com.labcqrs.javaspringcqrs.command.application.ReplayHandler;
+import com.labcqrs.javaspringcqrs.command.application.dto.QuarantinePage;
 import com.labcqrs.javaspringcqrs.common.delivery.ReplayAccess;
 import com.labcqrs.javaspringcqrs.common.delivery.ReplayRequest;
 
@@ -42,7 +43,7 @@ public class DeadLetterController {
      * falhar.
      */
     @GetMapping("/api/v1/dlt")
-    public ResponseEntity<QuarantineQuery.Page> list(
+    public ResponseEntity<QuarantinePage> list(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestParam(required = false) String stage,
             @RequestParam(required = false) Integer productId,

@@ -3,23 +3,15 @@ package com.labcqrs.javaspringcqrs.command.application;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.labcqrs.javaspringcqrs.command.application.dto.QuarantinePage;
+import com.labcqrs.javaspringcqrs.command.application.port.out.QuarantineSource;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent;
 
 /** Combina os eventos retidos na outbox e na projeção em uma consulta paginada. */
-public record QuarantineQuery(Source outbox, Source projection) {
-    /** Origem dos dados de quarentena de uma etapa. */
-    @FunctionalInterface
-    public interface Source {
-        /** Retorna a faixa solicitada e o total filtrado. Limite zero solicita apenas a contagem. */
-        QuarantineSlice fetch(Integer productId, int offset, int limit);
-    }
-
-    /** Página da consulta com os totais de eventos e páginas das etapas selecionadas. */
-    public record Page(List<QuarantinedEvent> content, int page, int size, long totalElements, long totalPages) {}
-
+public record QuarantineQuery(QuarantineSource outbox, QuarantineSource projection) {
     /** Valida os filtros e a paginação e consulta a etapa solicitada ou ambas, começando pela outbox. */
-    public Page list(String stage, Integer productId, int page, int size) {
+    public QuarantinePage list(String stage, Integer productId, int page, int size) {
         if (page < 0 || size < 1 || size > QuarantineSlice.MAX_SIZE || page > Integer.MAX_VALUE / size
                 || (productId != null && productId <= 0)
                 || (stage != null && !"outbox".equals(stage) && !"projection".equals(stage))) {
@@ -42,6 +34,6 @@ public record QuarantineQuery(Source outbox, Source projection) {
             rows.addAll(second.content());
             total += second.totalElements();
         }
-        return new Page(List.copyOf(rows), page, size, total, Math.ceilDiv(total, size));
+        return new QuarantinePage(List.copyOf(rows), page, size, total, Math.ceilDiv(total, size));
     }
 }

@@ -1,14 +1,11 @@
 package com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox;
 
-import java.time.Instant;
-
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.dto.OutboxQuarantineRow;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
-import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent;
-import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent.PendingDlt;
 
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
@@ -33,17 +30,6 @@ public class OutboxQuarantine {
                 .setParameter("id", eventId).executeUpdate() == 1;
     }
 
-    /** Reúne os metadados do evento e da pendência sem carregar o conteúdo original. */
-    private record Row(long id, int productId, long replayVersion, Instant deadLetteredAt, int attempts,
-                       String lastError, Instant pendingSince, int dltFailures, String dltError) {
-        /** Inclui os dados de falha da DLT somente se houver uma pendência. */
-        QuarantinedEvent summary() {
-            return new QuarantinedEvent("outbox", Long.toString(id), Integer.toString(productId),
-                    replayVersion, deadLetteredAt, attempts, lastError,
-                    pendingSince == null ? null : new PendingDlt(pendingSince, dltFailures, dltError));
-        }
-    }
-
     /** Lista eventos retidos por data decrescente, com filtro opcional por produto e total antes da paginação. */
     @Transactional(readOnly = true)
     public QuarantineSlice fetch(Integer productId, int offset, int limit) {
@@ -54,13 +40,13 @@ public class OutboxQuarantine {
         var rows = entities.createQuery("""
                 select e.id, e.productId, e.replayVersion, e.deadLetteredAt, e.attempts, e.lastError,
                        p.pendingSince, e.dltFailures, p.dltError
-                """ + from + " order by coalesce(p.pendingSince, e.deadLetteredAt) desc, e.id desc", Row.class);
+                """ + from + " order by coalesce(p.pendingSince, e.deadLetteredAt) desc, e.id desc", OutboxQuarantineRow.class);
         if (productId != null) {
             count.setParameter("productId", productId);
             rows.setParameter("productId", productId);
         }
         long total = count.getSingleResult();
         var content = rows.setFirstResult(offset).setMaxResults(limit).getResultList();
-        return new QuarantineSlice(content.stream().map(Row::summary).toList(), total);
+        return new QuarantineSlice(content.stream().map(OutboxQuarantineRow::summary).toList(), total);
     }
 }

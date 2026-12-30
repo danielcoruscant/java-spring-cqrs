@@ -5,7 +5,7 @@ import java.time.Instant;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
-import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent.PendingDlt;
+import com.labcqrs.javaspringcqrs.common.delivery.PendingDlt;
 
 /**
  * Registro da inbox identificado pela posição no Kafka. Mantém a mensagem original e o estado de processamento
