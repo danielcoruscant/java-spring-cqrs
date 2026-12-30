@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.labcqrs.javaspringcqrs.command.application.dto.QuarantinePage;
+import com.labcqrs.javaspringcqrs.command.application.exception.InvalidQuarantineQueryException;
 import com.labcqrs.javaspringcqrs.command.application.port.out.QuarantineSource;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent;
@@ -15,7 +16,7 @@ public record QuarantineQuery(QuarantineSource outbox, QuarantineSource projecti
         if (page < 0 || size < 1 || size > QuarantineSlice.MAX_SIZE || page > Integer.MAX_VALUE / size
                 || (productId != null && productId <= 0)
                 || (stage != null && !"outbox".equals(stage) && !"projection".equals(stage))) {
-            throw new IllegalArgumentException("Invalid quarantine filters or pagination");
+            throw new InvalidQuarantineQueryException();
         }
 
         // O deslocamento considera uma lista única com todos os registros da outbox antes dos da projeção.

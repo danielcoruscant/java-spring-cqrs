@@ -1,4 +1,6 @@
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/delivery/DeadLetter.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/delivery/InvalidPayloadCorrectionException.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/delivery/PayloadCorrection.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/delivery/PendingDlt.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/delivery/QuarantineSlice.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/main/java/com/labcqrs/javaspringcqrs/common/delivery/QuarantinedEvent.java

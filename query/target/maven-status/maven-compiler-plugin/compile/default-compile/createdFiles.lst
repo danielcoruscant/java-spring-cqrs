@@ -1,6 +1,7 @@
 com/labcqrs/javaspringcqrs/query/consumer/ProductConsumer.class
 com/labcqrs/javaspringcqrs/query/domain/Product$ProductBuilder.class
 com/labcqrs/javaspringcqrs/query/QueryApplication.class
+com/labcqrs/javaspringcqrs/query/controller/ProjectionReplayExceptionHandler.class
 com/labcqrs/javaspringcqrs/query/service/ProductQueryService.class
 com/labcqrs/javaspringcqrs/query/domain/Review.class
 com/labcqrs/javaspringcqrs/query/repository/ProductRepository.class

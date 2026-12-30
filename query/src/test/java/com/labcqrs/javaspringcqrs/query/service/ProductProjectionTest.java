@@ -31,7 +31,6 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
-import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.test.EmbeddedKafkaBroker;
 import org.springframework.kafka.test.utils.KafkaTestUtils;
@@ -155,15 +154,31 @@ class ProductProjectionTest {
                 assertEquals(204, client.send(firstReplay, HttpResponse.BodyHandlers.discarding()).statusCode());
                 assertEquals("First", reads.findById(55).orElseThrow().name());
 
-                var correction = new Update().set("message", failed.replace(":8}", ":5}"));
-                assertEquals(1, mongo.updateFirst(head, correction, "projection_inbox").getModifiedCount());
+                var edit = """
+                        {"stage":"projection","sourceId":"%s","productKey":"55","replayVersion":1,
+                         "payload":{"id":9,"productId":55,"userName":"User","rating":5}}
+                        """.formatted(letter.sourceId());
+                assertEquals(401, client.send(correction(edit, "wrong"), HttpResponse.BodyHandlers.discarding())
+                        .statusCode());
+                assertEquals(400, client.send(correction(edit.replace("\"id\":9", "\"id\":10"), "admin-test"),
+                        HttpResponse.BodyHandlers.discarding()).statusCode());
+                var change = correction(edit, "admin-test");
+                var edits = java.util.stream.IntStream.range(0, 6)
+                        .mapToObj(i -> client.sendAsync(change, HttpResponse.BodyHandlers.discarding())).toList();
+                assertEquals(List.of(204, 409, 409, 409, 409, 409),
+                        edits.stream().map(call -> call.join().statusCode()).sorted().toList());
+                var saved = mongo.findOne(head, Document.class, "projection_inbox");
+                assertEquals(mapper.readTree(failed.replace(":8}", ":5}")), mapper.readTree(saved.getString("message")));
+                assertEquals(204, client.send(request(body.replace(":0}", ":1}"), "admin-test"),
+                        HttpResponse.BodyHandlers.discarding()).statusCode());
+                assertEquals("First", reads.findById(55).orElseThrow().name());
                 var page = mapper.readTree(list("offset=0&limit=20&productId=55", "admin-test").body());
                 assertEquals(1, page.get("totalElements").asInt());
                 var item = page.get("content").get(0);
                 assertEquals("projection", item.get("stage").asString());
                 assertEquals(letter.sourceId(), item.get("sourceId").asString());
                 assertEquals("55", item.get("productKey").asString());
-                assertEquals(1L, item.get("replayVersion").asLong());
+                assertEquals(2L, item.get("replayVersion").asLong());
                 assertEquals(3, item.get("attempts").asInt());
                 assertEquals("java.lang.IllegalArgumentException", item.get("error").asString());
                 assertTrue(item.hasNonNull("deadLetteredAt"));
@@ -220,6 +235,45 @@ class ProductProjectionTest {
         await().atMost(Duration.ofSeconds(10)).until(() -> reads.findById(73).isPresent()
                 && entries.countDocuments(new Document("_id", id)) == 0);
         verify(producer, times(2)).send(eq(DeadLetter.TOPIC), argThat("73"::equals), any());
+    }
+
+    @Test
+    void correctionRequiresReadableEnvelopeAndUnclaimedHead(@Autowired MongoTemplate mongo,
+            @Autowired ObjectMapper mapper) throws Exception {
+        var entries = mongo.getCollection("projection_inbox");
+        var id = new Document("_id", "tp-query:2:76");
+        var edit = """
+                {"stage":"projection","sourceId":"tp-query:2:76","productKey":"76","replayVersion":0,"payload":76}
+                """;
+        var valid = """
+                {"eventType":"PRODUCT_DELETED","trace":"legacy","payload":77}
+                """;
+        var pending = new Document("since", new java.util.Date()).append("failures", 3);
+        entries.insertOne(new Document(id).append("productKey", "76").append("offset", 76L)
+                .append("pendingDlt", pending).append("claim", "active").append("message", valid));
+        try (var client = HttpClient.newHttpClient()) {
+            var change = correction(edit, "admin-test");
+            var discard = HttpResponse.BodyHandlers.discarding();
+            assertEquals(400, client.send(correction(edit.replace("projection", "outbox")
+                    .replace("tp-query:2:76", "76"), "admin-test"), discard).statusCode());
+            assertEquals(409, client.send(change, discard).statusCode());
+            entries.updateOne(id, new Document("$unset", new Document("claim", "")));
+            for (String broken : List.of("{broken", "{}", valid.replace("PRODUCT_DELETED", "UNKNOWN"),
+                    valid.replace("\"trace\"", "\"eventId\""))) {
+                entries.updateOne(id, new Document("$set", new Document("message", broken)));
+                assertEquals(409, client.send(change, discard).statusCode());
+                assertEquals(broken, entries.find(id).first().getString("message"));
+            }
+            entries.updateOne(id, new Document("$set", new Document("message", valid)));
+            assertEquals(204, client.send(change, discard).statusCode());
+            assertEquals(409, client.send(change, discard).statusCode());
+            var updated = entries.find(id).first();
+            assertEquals(1L, updated.getLong("replayVersion"));
+            assertEquals(pending, updated.get("pendingDlt"));
+            assertEquals(mapper.readTree(valid.replace("77", "76")), mapper.readTree(updated.getString("message")));
+        } finally {
+            entries.deleteOne(id);
+        }
     }
 
     @Test
@@ -282,6 +336,12 @@ class ProductProjectionTest {
         try (var client = HttpClient.newHttpClient()) {
             return client.send(request, HttpResponse.BodyHandlers.ofString());
         }
+    }
+
+    private HttpRequest correction(String body, String token) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/dlt/payload"))
+                .header("Content-Type", "application/json").header("Authorization", "Bearer " + token)
+                .PUT(HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
     private HttpRequest request(String body, String token) {

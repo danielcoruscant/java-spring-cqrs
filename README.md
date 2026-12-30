@@ -11,7 +11,7 @@ Use Java 25, Docker e um broker Kafka com os tópicos `tp-query` e `tp-query.DLT
 As duas aplicações precisam de permissão de escrita na DLT. O Compose
 fornece MySQL e MongoDB. Por padrão, as aplicações usam o broker
 `192.168.200.20:9092`. Para usar outro, defina `KAFKA_BOOTSTRAP_SERVERS` nos
-dois processos. Para habilitar a consulta e o reprocessamento da DLT, configure o mesmo
+dois processos. Para habilitar a consulta, a correção e o reprocessamento da DLT, configure o mesmo
 segredo `DLT_REPLAY_TOKEN` nas duas aplicações antes de iniciá-las. Sem ele, as
 chamadas administrativas da DLT são recusadas. As demais rotas continuam disponíveis.
 
@@ -34,6 +34,7 @@ java -jar query/target/java-spring-cqrs-query-0.0.1-SNAPSHOT.jar
 | DELETE | `/api/v1/products/{id}` | Exclui o produto e suas avaliações |
 | POST | `/api/v1/reviews` | Registra `productId`, `userName` e `rating` de 0 a 5 |
 | GET | `/api/v1/dlt` | Lista as pendências manuais e quarentenas, com filtros por produto e etapa |
+| PUT | `/api/v1/dlt/payload` | Substitui o payload retido e devolve a nova versão para reprocessamento |
 | POST | `/api/v1/dlt/reprocess` | Solicita a retomada de um evento pendente ou em quarentena |
 | GET | `/api/v1/products/query` | Lista os produtos, com filtro opcional `?name=...` |
 | GET | `/api/v1/products/query/{id}` | Consulta um produto e suas avaliações |
@@ -106,6 +107,27 @@ a responsabilidade do tipo na aplicação. Os caminhos abaixo são relativos a
 As interfaces seladas `Command` e `ProductEvent` declaram as implementações
 permitidas em seus respectivos pacotes. O adaptador `JpaEventOutbox` converte
 os eventos de domínio em contratos de integração de `common.domain.event`.
+
+### Tratamento de erros administrativos
+
+Os adaptadores da outbox e do serviço de projeção traduzem falhas técnicas em
+exceções da aplicação. O `DeadLetterExceptionHandler` usa o tipo da exceção
+para definir o status HTTP. A causa original fica disponível para diagnóstico
+e a resposta de erro não inclui detalhes do banco ou da mensagem.
+
+| Situação | Exceção | HTTP |
+| --- | --- | --- |
+| Filtros ou paginação inválidos | `InvalidQuarantineQueryException` | 400 |
+| Conteúdo incompatível com o evento retido | `InvalidPayloadCorrectionException` | 400 |
+| Fonte da listagem indisponível | `QuarantineUnavailableException` | 503 |
+| Falha ao confirmar a correção | `PayloadCorrectionException` | 503 |
+| Falha ao confirmar o reprocessamento remoto | `ReplayUnavailableException` | 503 |
+
+As três exceções de indisponibilidade estendem `DltUnavailableException`.
+A tradução da outbox ocorre fora da transação para incluir falhas de abertura
+e de confirmação. Erros de integridade e de sintaxe SQL, assim como falhas
+locais no reprocessamento, seguem o tratamento padrão do servidor (500).
+O conflito de versão na correção mantém o status 409.
 
 ## Entrega, reprocessamento e operação
 
@@ -276,23 +298,82 @@ paginação inválidos retornam 400. Token ausente ou incorreto retorna 401.
 Se uma fonte necessária estiver indisponível, a API retorna 503 para evitar
 totais parciais. O filtro `stage=outbox` dispensa o serviço de leitura.
 
+### Corrigir o payload antes de reprocessar
+
+Use `PUT /api/v1/dlt/payload` na porta 8080 com o token administrativo.
+Copie da listagem os quatro campos de identificação, incluindo
+`replayVersion` mesmo quando for zero. Envie apenas esses campos e o
+`payload` **completo**. No exemplo, o operador corrige a nota de uma avaliação.
+
+```sh
+curl -i -X PUT http://localhost:8080/api/v1/dlt/payload \
+  -H "Authorization: Bearer $DLT_REPLAY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "stage": "projection",
+    "sourceId": "tp-query:0:123",
+    "productKey": "42",
+    "replayVersion": 0,
+    "payload": {"id": 9, "productId": 42, "userName": "Ana", "rating": 5}
+  }'
+```
+
+O HTTP 200 devolve o corpo para o próximo `POST /api/v1/dlt/reprocess`.
+
+```json
+{"stage":"projection","sourceId":"tp-query:0:123","productKey":"42","replayVersion":1}
+```
+
+A edição mantém o primeiro evento do produto retido, com os mesmos erros,
+contadores e posição. A versão avança a cada edição ou liberação. Se dois
+operadores usarem a mesma versão, apenas uma operação terá efeito. Um pedido
+de reprocessamento com a versão anterior recebe 204 e mantém a retenção.
+
+| Tipo armazenado | Conteúdo aceito em `payload` |
+| --- | --- |
+| `PRODUCT_CREATED` | Objeto com `id`, `name`, `description`, `imageUrl` e `value` numérico |
+| `PRODUCT_UPDATED` | Mesmos campos, com `imageUrl` opcional |
+| `REVIEW_CREATED` | Objeto com `id`, `productId`, `userName` e `rating` inteiro de 0 a 5. Preserve o ID da avaliação. |
+| `PRODUCT_DELETED` | ID numérico do produto, por exemplo `42` |
+
+O produto precisa coincidir com a chave retida. O tipo e o `eventId` vêm
+do registro original. Para `outbox`, use o ID da outbox em `sourceId`, por
+exemplo `"87"`. O MySQL mantém o tipo separado do payload e permite reparar
+até um JSON corrompido. Para `projection`, o serviço chama
+`PUT /internal/dlt/payload` e substitui somente o campo `payload` da mensagem
+na inbox do MongoDB. O envelope precisa estar legível e ter tipo conhecido.
+
+| HTTP | Resultado |
+| --- | --- |
+| 400 | Identidade ou versão inválida, payload incompatível ou tentativa de mudar o produto ou a avaliação |
+| 401 | Token ausente, incorreto ou desabilitado |
+| 409 | Evento ausente, fora da primeira posição, em processamento, sem retenção, com versão desatualizada ou envelope ilegível |
+| 503 | Não foi possível confirmar a operação. Consulte a listagem novamente antes de repetir. |
+
+A alteração substitui o conteúdo local. As mensagens históricas no Kafka e os
+dados de negócio no MySQL permanecem intactos. Confira os dados na origem
+antes de editar, especialmente quando a DLT não recebeu uma cópia. Uma
+correção incompatível com o cadastro pode causar divergência na projeção.
+Eventos que já foram aplicados continuam sujeitos à verificação de `lastEventId`.
+
 ### Reprocessar um evento em quarentena ou pendente
 
 Quando uma falha de A1 retém A2, B1 pode avançar na mesma partição. A1 permanece
 na base de origem mesmo após o envio à DLT. Corrija a causa da falha antes
-de solicitar o reprocessamento. A API preserva o conteúdo original, a chave,
-o identificador e a posição. Ela não edita o payload nem remove mensagens da DLT.
+de solicitar o reprocessamento. A operação usa o payload atual e preserva
+a chave, o identificador e a posição. Se editou o payload, envie o corpo
+devolvido pelo PUT com a versão atualizada.
 
 Use `POST /api/v1/dlt/reprocess` no serviço `command` com o item escolhido em
 `content` ou apenas seus campos `stage`, `sourceId`, `productKey` e `replayVersion`.
 A listagem omite o conteúdo original do evento. Para registros anteriores à criação de
-`replayVersion`, use zero. O primeiro exemplo libera uma projeção no MongoDB.
+`replayVersion`, use zero. O exemplo abaixo libera uma projeção no MongoDB após a correção.
 
 ```sh
 curl -i -X POST http://localhost:8080/api/v1/dlt/reprocess \
   -H "Authorization: Bearer $DLT_REPLAY_TOKEN" \
   -H "Content-Type: application/json" \
-  -d '{"stage":"projection","sourceId":"tp-query:0:123","productKey":"42","replayVersion":0}'
+  -d '{"stage":"projection","sourceId":"tp-query:0:123","productKey":"42","replayVersion":1}'
 ```
 
 Para uma falha de publicação no MySQL, use a mesma rota com o ID da outbox.

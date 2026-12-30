@@ -1,4 +1,5 @@
 com/labcqrs/javaspringcqrs/common/delivery/QuarantineSliceTest.class
 com/labcqrs/javaspringcqrs/common/delivery/RetryPolicyTest.class
+com/labcqrs/javaspringcqrs/common/delivery/PayloadCorrectionTest.class
 com/labcqrs/javaspringcqrs/common/delivery/ReplayRequestTest.class
 com/labcqrs/javaspringcqrs/common/delivery/DeadLetterTest.class

@@ -12,6 +12,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import com.labcqrs.javaspringcqrs.command.application.dto.QuarantinePage;
+import com.labcqrs.javaspringcqrs.command.application.exception.InvalidQuarantineQueryException;
 import com.labcqrs.javaspringcqrs.command.application.port.out.QuarantineSource;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent;
@@ -50,12 +51,12 @@ class QuarantineQueryTest {
 
     @Test
     void rejectsInvalidPageAndFiltersBeforeFetchingData() {
-        assertThrows(IllegalArgumentException.class, () -> query.list(null, null, -1, 2));
-        assertThrows(IllegalArgumentException.class, () -> query.list(null, null, 1, 0));
-        assertThrows(IllegalArgumentException.class, () -> query.list(null, null, 1, 101));
-        assertThrows(IllegalArgumentException.class, () -> query.list(null, null, Integer.MAX_VALUE, 2));
-        assertThrows(IllegalArgumentException.class, () -> query.list(null, -1, 0, 10));
-        assertThrows(IllegalArgumentException.class, () -> query.list("unknown", null, 0, 10));
+        assertThrows(InvalidQuarantineQueryException.class, () -> query.list(null, null, -1, 2));
+        assertThrows(InvalidQuarantineQueryException.class, () -> query.list(null, null, 1, 0));
+        assertThrows(InvalidQuarantineQueryException.class, () -> query.list(null, null, 1, 101));
+        assertThrows(InvalidQuarantineQueryException.class, () -> query.list(null, null, Integer.MAX_VALUE, 2));
+        assertThrows(InvalidQuarantineQueryException.class, () -> query.list(null, -1, 0, 10));
+        assertThrows(InvalidQuarantineQueryException.class, () -> query.list("unknown", null, 0, 10));
         verifyNoInteractions(outbox, projection);
     }
 

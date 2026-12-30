@@ -5,6 +5,11 @@
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/QuarantineQuery.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/ReplayHandler.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/dto/QuarantinePage.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/exception/DltUnavailableException.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/exception/InvalidQuarantineQueryException.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/exception/PayloadCorrectionException.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/exception/QuarantineUnavailableException.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/exception/ReplayUnavailableException.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/port/in/CommandBus.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/port/in/command/Command.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/application/port/in/command/CreateProduct.java
@@ -29,10 +34,13 @@
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/OutboxScheduling.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/DeadLetterController.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/ProductCommandController.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/handler/DeadLetterExceptionHandler.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/handler/ProductCommandExceptionHandler.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/request/ProductRequest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/request/ReviewRequest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/http/ProjectionReplayClient.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/outbox/JpaEventOutbox.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/outbox/OutboxAdministrationAdapter.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/outbox/OutboxEntry.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/outbox/OutboxPublisher.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/command/src/main/java/com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/outbox/OutboxQuarantine.java

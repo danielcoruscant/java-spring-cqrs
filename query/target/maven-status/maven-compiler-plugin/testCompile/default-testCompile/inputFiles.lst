@@ -3,5 +3,6 @@
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/consumer/ProjectionWorkerTest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/consumer/retry/InboxBackOffExecutionTest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/controller/ProductQueryControllerTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/controller/ProjectionReplayControllerTest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/service/ProductProjectionTest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/test/java/com/labcqrs/javaspringcqrs/query/service/ProductQueryServiceTest.java

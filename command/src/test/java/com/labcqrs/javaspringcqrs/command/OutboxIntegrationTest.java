@@ -2,6 +2,7 @@ package com.labcqrs.javaspringcqrs.command;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -53,6 +54,7 @@ import com.labcqrs.javaspringcqrs.command.application.port.in.command.CreateRevi
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxPublisher;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxQuarantine;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxReplay;
+import com.labcqrs.javaspringcqrs.common.delivery.PayloadCorrection;
 
 import jakarta.persistence.EntityManager;
 import tools.jackson.databind.ObjectMapper;
@@ -70,6 +72,8 @@ class OutboxIntegrationTest {
     @Autowired ObjectMapper mapper;
     @MockitoSpyBean KafkaTemplate<?, ?> kafka;
 
+    // Testcontainers owns the lifecycle of this container through @Container.
+    @SuppressWarnings("resource")
     @Container
     static final GenericContainer<?> MYSQL = new GenericContainer<>(
             "mysql@sha256:fc2e8fbc84d4faa389a761fa6033df1b4a40b21b4dc50b69eb5c2a8b0ac8adc3")
@@ -222,6 +226,74 @@ class OutboxIntegrationTest {
                     .records(new TopicPartition("tp-query", 0));
             assertEquals(List.of(ids.getFirst(), ids.getLast(), ids.get(1)), records.stream()
                     .map(record -> mapper.readTree(record.value()).get("eventId").asLong()).toList());
+        }
+    }
+
+    @Test
+    void onlyOneCorrectionWinsAndKeepsThePendingDltHold(@Autowired OutboxReplay replay,
+            @Autowired OutboxQuarantine quarantine) throws Exception {
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
+        int product = db.queryForObject("select id from products", Integer.class);
+        long source = db.queryForObject("select id from outbox_events", Long.class);
+        db.update("update outbox_events set attempts=5, dlt_failures=2");
+        publisher.publishPending();
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var calls = java.util.stream.IntStream.range(0, 8).mapToObj(i -> pool.submit(() -> {
+                var payload = mapper.readTree("""
+                        {"id":%d,"name":"Fixed%d","description":"Description","imageUrl":"image","value":1}
+                        """.formatted(product, i));
+                start.await();
+                return replay.correctPayload(new PayloadCorrection("outbox", Long.toString(source),
+                        Integer.toString(product), 0L, payload));
+            })).toList();
+            start.countDown();
+            var winners = new ArrayList<Integer>();
+            for (int i = 0; i < calls.size(); i++) {
+                if (calls.get(i).get(10, TimeUnit.SECONDS)) {
+                    winners.add(i);
+                }
+            }
+            assertEquals(1, winners.size());
+            var saved = mapper.readTree(db.queryForObject("select payload from outbox_events", String.class));
+            assertEquals("Fixed" + winners.getFirst(), saved.get("name").asString());
+        }
+        publisher.publishPending();
+        var held = quarantine.fetch(product, 0, 10).content().getFirst();
+        assertEquals(1L, held.replayVersion());
+        assertEquals(2, held.pendingDlt().failures());
+        assertFalse(replay.requeue(source, product, 0));
+        assertTrue(replay.requeue(source, product, 1));
+    }
+
+    @Test
+    void concurrentReplayAndCorrectionCannotBothChangeOneVersion(@Autowired OutboxReplay replay) throws Exception {
+        commands.execute(new CreateProduct("Original", "Description", "image", BigDecimal.ONE));
+        int product = db.queryForObject("select id from products", Integer.class);
+        long source = db.queryForObject("select id from outbox_events", Long.class);
+        db.update("update outbox_events set attempts=5, dead_lettered_at=current_timestamp");
+        var payload = mapper.readTree("""
+                {"id":%d,"name":"Fixed","description":"Description","imageUrl":"image","value":1}
+                """.formatted(product));
+        var edit = new PayloadCorrection("outbox", Long.toString(source), Integer.toString(product), 0L, payload);
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var correction = pool.submit(() -> {
+                start.await();
+                return replay.correctPayload(edit);
+            });
+            var release = pool.submit(() -> {
+                start.await();
+                return replay.requeue(source, product, 0);
+            });
+            start.countDown();
+            boolean corrected = correction.get(10, TimeUnit.SECONDS);
+            assertEquals(!corrected, release.get(10, TimeUnit.SECONDS));
+            assertEquals(1L, db.queryForObject("select replay_version from outbox_events", Long.class));
+            var saved = mapper.readTree(db.queryForObject("select payload from outbox_events", String.class));
+            assertEquals(corrected ? "Fixed" : "Original", saved.get("name").asString());
+            assertEquals(corrected ? 1 : 0, db.queryForObject(
+                    "select count(*) from outbox_events where dead_lettered_at is not null", Integer.class));
         }
     }
 

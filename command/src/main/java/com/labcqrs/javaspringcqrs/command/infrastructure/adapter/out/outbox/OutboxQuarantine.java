@@ -23,6 +23,12 @@ public class OutboxQuarantine {
         entities.persist(new PendingDltEvent(entry, dltError));
     }
 
+    /** Verifica a retenção manual sem liberar a publicação durante a correção. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean hasPending(long eventId) {
+        return entities.find(PendingDltEvent.class, eventId) != null;
+    }
+
     /** Remove a pendência durante o reprocessamento e informa se ela existia. */
     @Transactional(propagation = Propagation.MANDATORY)
     public boolean releasePending(long eventId) {
@@ -47,6 +53,6 @@ public class OutboxQuarantine {
         }
         long total = count.getSingleResult();
         var content = rows.setFirstResult(offset).setMaxResults(limit).getResultList();
-        return new QuarantineSlice(content.stream().map(OutboxQuarantineRow::summary).toList(), total);
+        return new QuarantineSlice(content.stream().map(row -> java.util.Objects.requireNonNull(row).summary()).toList(), total);
     }
 }

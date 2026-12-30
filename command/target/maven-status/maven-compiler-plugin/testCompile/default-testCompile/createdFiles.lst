@@ -1,6 +1,7 @@
 com/labcqrs/javaspringcqrs/command/infrastructure/adapter/out/outbox/OutboxPublisherTest.class
+com/labcqrs/javaspringcqrs/command/application/ProductCommandHandlerTest.class
 com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/DeadLetterControllerTest.class
 com/labcqrs/javaspringcqrs/command/application/QuarantineQueryTest.class
-com/labcqrs/javaspringcqrs/command/application/ProductCommandHandlerTest.class
+com/labcqrs/javaspringcqrs/command/infrastructure/adapter/in/rest/ProductCommandControllerTest.class
 com/labcqrs/javaspringcqrs/command/CommandApplicationTest.class
 com/labcqrs/javaspringcqrs/command/OutboxIntegrationTest.class

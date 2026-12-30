@@ -1,6 +1,7 @@
 com/labcqrs/javaspringcqrs/query/consumer/ProductConsumerTest.class
 com/labcqrs/javaspringcqrs/query/controller/ProductQueryControllerTest.class
 com/labcqrs/javaspringcqrs/query/consumer/ProjectionWorkerTest.class
+com/labcqrs/javaspringcqrs/query/controller/ProjectionReplayControllerTest.class
 com/labcqrs/javaspringcqrs/query/QueryApplicationTest.class
 com/labcqrs/javaspringcqrs/query/service/ProductQueryServiceTest.class
 com/labcqrs/javaspringcqrs/query/consumer/retry/InboxBackOffExecutionTest.class

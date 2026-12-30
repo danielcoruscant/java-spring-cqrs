@@ -15,7 +15,7 @@ import com.labcqrs.javaspringcqrs.command.application.port.out.ProductStore;
 import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayOutbox;
 import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayProjection;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.http.ProjectionReplayClient;
-import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxQuarantine;
+import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxAdministrationAdapter;
 import com.labcqrs.javaspringcqrs.common.delivery.RetryPolicy;
 
 /** Conecta os casos de uso de escrita, consulta de falhas e reprocessamento aos adaptadores de infraestrutura. */
@@ -31,8 +31,8 @@ class CommandConfiguration {
 
     /** Combina a consulta local da outbox com a consulta remota da inbox. */
     @Bean
-    QuarantineQuery quarantineQuery(OutboxQuarantine outbox, ProjectionReplayClient projections) {
-        return new QuarantineQuery(outbox::fetch, projections::fetch);
+    QuarantineQuery quarantineQuery(OutboxAdministrationAdapter outbox, ProjectionReplayClient projections) {
+        return new QuarantineQuery(outbox, projections);
     }
 
     /** Associa cada etapa de reprocessamento ao serviço responsável. */

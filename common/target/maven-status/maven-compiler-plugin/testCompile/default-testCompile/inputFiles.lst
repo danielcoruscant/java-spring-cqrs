@@ -1,4 +1,5 @@
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/test/java/com/labcqrs/javaspringcqrs/common/delivery/DeadLetterTest.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/test/java/com/labcqrs/javaspringcqrs/common/delivery/PayloadCorrectionTest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/test/java/com/labcqrs/javaspringcqrs/common/delivery/QuarantineSliceTest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/test/java/com/labcqrs/javaspringcqrs/common/delivery/ReplayRequestTest.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/src/test/java/com/labcqrs/javaspringcqrs/common/delivery/RetryPolicyTest.java

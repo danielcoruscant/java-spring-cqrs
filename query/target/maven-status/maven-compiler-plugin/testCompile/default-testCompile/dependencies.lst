@@ -1,6 +1,8 @@
-classpath:/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/target/classes	19:09d873a523a7b6f666157e7481063c7a441678ee84d7958a0ca043e3c7549d80
-classpath:/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/target/java-spring-cqrs-common-0.0.1-SNAPSHOT.jar	15413:1798668846665
+classpath:/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/target/classes	20:969e5611a8a939df26929e98d4af388f3aa64120c44b2e2e88a36df1c5c8ba0c
+classpath:/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/common/target/java-spring-cqrs-common-0.0.1-SNAPSHOT.jar	20274:1798672387259
 classpath:/home/daniel/.m2/repository/com/fasterxml/jackson/core/jackson-annotations/2.21/jackson-annotations-2.21.jar	82104:1768776434000
+classpath:/home/daniel/.m2/repository/tools/jackson/core/jackson-databind/3.1.9/jackson-databind-3.1.9.jar	1961638:1795558250000
+classpath:/home/daniel/.m2/repository/tools/jackson/core/jackson-core/3.1.9/jackson-core-3.1.9.jar	610183:1795557154000
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-starter-data-mongodb/4.2.1/spring-boot-starter-data-mongodb-4.2.1.jar	7206:1797518230000
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-starter-mongodb/4.2.1/spring-boot-starter-mongodb-4.2.1.jar	7194:1797518234000
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-mongodb/4.2.1/spring-boot-mongodb-4.2.1.jar	52839:1797518227000
@@ -66,8 +68,6 @@ classpath:/home/daniel/.m2/repository/io/micrometer/micrometer-commons/1.18.1/mi
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-starter-webmvc/4.2.1/spring-boot-starter-webmvc-4.2.1.jar	7179:1797518236000
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-starter-jackson/4.2.1/spring-boot-starter-jackson-4.2.1.jar	7171:1797518232000
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-jackson/4.2.1/spring-boot-jackson-4.2.1.jar	84930:1797518220000
-classpath:/home/daniel/.m2/repository/tools/jackson/core/jackson-databind/3.1.9/jackson-databind-3.1.9.jar	1961638:1795558250000
-classpath:/home/daniel/.m2/repository/tools/jackson/core/jackson-core/3.1.9/jackson-core-3.1.9.jar	610183:1795557154000
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-starter-tomcat/4.2.1/spring-boot-starter-tomcat-4.2.1.jar	7194:1797518235000
 classpath:/home/daniel/.m2/repository/org/springframework/boot/spring-boot-starter-tomcat-runtime/4.2.1/spring-boot-starter-tomcat-runtime-4.2.1.jar	7175:1797518235000
 classpath:/home/daniel/.m2/repository/org/apache/tomcat/embed/tomcat-embed-core/11.0.30/tomcat-embed-core-11.0.30.jar	3726531:1796257634000

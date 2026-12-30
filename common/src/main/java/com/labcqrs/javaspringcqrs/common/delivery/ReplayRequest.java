@@ -8,6 +8,10 @@ public record ReplayRequest(String stage, String sourceId, String productKey, Lo
      */
     public ReplayRequest {
         replayVersion = replayVersion == null ? 0L : replayVersion;
+        validateIdentity(stage, sourceId, productKey, replayVersion);
+    }
+
+    static void validateIdentity(String stage, String sourceId, String productKey, long replayVersion) {
         if (sourceId == null || productKey == null || productKey.isBlank() || replayVersion < 0) {
             throw new IllegalArgumentException("Missing or invalid replay identity");
         }

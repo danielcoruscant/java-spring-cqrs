@@ -25,7 +25,7 @@ class JpaProductStore implements ProductStore {
     @Override
     public Optional<Product> findForUpdate(int id) {
         return Optional.ofNullable(entities.find(ProductEntity.class, id, LockModeType.PESSIMISTIC_WRITE))
-                .map(ProductEntity::toDomain);
+                .map(entity -> entity.toDomain());
     }
 
     /** Insere produtos sem ID e copia os demais para a entidade já gerenciada pelo JPA. */

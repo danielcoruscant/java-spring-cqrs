@@ -283,6 +283,110 @@ class CommandApplicationTest {
     }
 
     @Test
+    void repairsCorruptHeadOnlyAndRequiresNewVersionToPublish() throws Exception {
+        assertEquals(201, createProduct());
+        var key = db.queryForObject("select id from products", String.class);
+        var source = db.queryForObject("select id from outbox_events", Long.class);
+        var body = """
+                {"stage":"outbox","sourceId":"%d","productKey":"%s","replayVersion":0,
+                 "payload":{"id":%s,"name":"Fixed","description":"Cup","imageUrl":"image","value":10.25}}
+                """.formatted(source, key, key);
+        assertEquals(409, correct(body, "admin-test").statusCode());
+        assertEquals(200, request("PUT", "products/" + key, PRODUCT));
+        db.update("update outbox_events set dead_lettered_at=current_timestamp, attempts=2, payload='{bad'");
+        var second = db.queryForObject("select max(id) from outbox_events", Long.class);
+        assertEquals(409, correct(body.replace("\"sourceId\":\"" + source, "\"sourceId\":\"" + second),
+                "admin-test").statusCode());
+        assertEquals(401, correct(body, "wrong").statusCode());
+        assertEquals(401, request("PUT", "dlt/payload", body));
+        assertEquals(400, correct(body.replace("\"replayVersion\":0,", ""), "admin-test").statusCode());
+        assertEquals(400, correct(body.replace("\"id\":" + key, "\"id\":0"), "admin-test").statusCode());
+        assertEquals("{bad", db.queryForObject("select payload from outbox_events where id=?", String.class, source));
+
+        var response = correct(body, "admin-test");
+        assertEquals(200, response.statusCode());
+        assertEquals("no-store", response.headers().firstValue("Cache-Control").orElseThrow());
+        var next = mapper.readTree(response.body());
+        assertEquals(4, next.size());
+        assertEquals(1L, next.get("replayVersion").asLong());
+        assertEquals(409, correct(body, "admin-test").statusCode());
+        assertEquals(204, replay(body));
+        assertEquals(2, db.queryForObject("select attempts from outbox_events where id=?", Integer.class, source));
+        assertEquals("{bad", db.queryForObject("select payload from outbox_events where id=?", String.class, second));
+        publisher.publishPending();
+        verifyNoInteractions(kafka);
+
+        when(kafka.send(eq("tp-query"), eq(key), anyString())).thenReturn(CompletableFuture.completedFuture(null));
+        assertEquals(202, replay(response.body()));
+        publisher.publishPending();
+        var message = ArgumentCaptor.forClass(String.class);
+        verify(kafka).send(eq("tp-query"), eq(key), message.capture());
+        var event = mapper.readTree(message.getValue());
+        assertEquals(source, event.get("eventId").asLong());
+        assertEquals("PRODUCT_CREATED", event.get("eventType").asString());
+        assertEquals(mapper.readTree(body).get("payload"), event.get("payload"));
+        assertEquals(409, correct(body, "admin-test").statusCode());
+    }
+
+    private HttpResponse<String> correct(String body, String token) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/dlt/payload"))
+                .header("Content-Type", "application/json").header("Authorization", "Bearer " + token)
+                .PUT(HttpRequest.BodyPublishers.ofString(body)).build();
+        try (var client = HttpClient.newHttpClient()) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
+    @Test
+    void integrityFailureDuringCorrectionCommitRollsBackAndIsNotAnOutage() throws Exception {
+        assertEquals(201, createProduct());
+        var key = db.queryForObject("select id from products", String.class);
+        var source = db.queryForObject("select id from outbox_events", Long.class);
+        var original = db.queryForObject("select payload from outbox_events", String.class);
+        db.update("update outbox_events set dead_lettered_at=current_timestamp");
+        var edit = """
+                {"stage":"outbox","sourceId":"%d","productKey":"%s","replayVersion":0,
+                 "payload":{"id":%s,"name":"Fixed","description":"Cup","imageUrl":"image","value":10.25}}
+                """.formatted(source, key, key);
+        db.execute("alter table outbox_events add constraint reject_edit check (replay_version = 0)");
+        try {
+            assertEquals(500, correct(edit, "admin-test").statusCode());
+            assertEquals(original, db.queryForObject("select payload from outbox_events", String.class));
+            assertEquals(0L, db.queryForObject("select replay_version from outbox_events", Long.class));
+        } finally {
+            db.execute("alter table outbox_events drop constraint reject_edit");
+        }
+        assertEquals(200, correct(edit, "admin-test").statusCode());
+    }
+
+    @Test
+    void correctionPreservesReviewIdAndChecksPayloadCapacity() throws Exception {
+        assertEquals(201, createProduct());
+        var key = db.queryForObject("select id from products", String.class);
+        when(kafka.send(eq("tp-query"), eq(key), anyString())).thenReturn(CompletableFuture.completedFuture(null));
+        publisher.publishPending();
+        var review = """
+                {"productId":%s,"userName":"Ana","rating":4}
+                """.formatted(key);
+        assertEquals(201, request("POST", "reviews", review));
+        var source = db.queryForObject("select id from outbox_events", Long.class);
+        var payload = db.queryForObject("select payload from outbox_events", String.class);
+        var id = mapper.readTree(payload).get("id").asInt();
+        db.update("update outbox_events set dead_lettered_at=current_timestamp");
+        var edit = """
+                {"stage":"outbox","sourceId":"%d","productKey":"%s","replayVersion":0,
+                 "payload":{"id":%d,"productId":%s,"userName":"Ana","rating":5}}
+                """.formatted(source, key, id, key);
+        assertEquals(400, correct(edit.replace("\"id\":" + id, "\"id\":" + (id + 1)), "admin-test").statusCode());
+        assertEquals(400, correct(edit.replace("Ana", "x".repeat(65_536)), "admin-test").statusCode());
+        assertEquals(payload, db.queryForObject("select payload from outbox_events", String.class));
+        db.update("update outbox_events set payload='{broken'");
+        assertEquals(200, correct(edit, "admin-test").statusCode());
+        assertEquals(mapper.readTree(edit).get("payload"),
+                mapper.readTree(db.queryForObject("select payload from outbox_events", String.class)));
+    }
+
+    @Test
     void quarantinesCorruptOutboxPayloadEvenWhenJsonParsingFails() throws Exception {
         assertEquals(201, createProduct());
         var key = db.queryForObject("select id from products", String.class);

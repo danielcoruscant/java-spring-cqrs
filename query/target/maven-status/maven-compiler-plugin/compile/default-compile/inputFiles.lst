@@ -9,6 +9,7 @@
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/consumer/retry/InboxBackOffExecution.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/controller/ProductQueryController.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/controller/ProjectionReplayController.java
+/home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/controller/ProjectionReplayExceptionHandler.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/domain/Product.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/domain/Review.java
 /home/daniel/DevEnvironment/Projetos/java-spring-cqrs/query/src/main/java/com/labcqrs/javaspringcqrs/query/repository/ProductRepository.java

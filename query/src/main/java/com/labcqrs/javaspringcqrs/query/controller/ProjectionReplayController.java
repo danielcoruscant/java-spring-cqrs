@@ -7,11 +7,13 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.labcqrs.javaspringcqrs.common.delivery.PayloadCorrection;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
 import com.labcqrs.javaspringcqrs.common.delivery.ReplayAccess;
 import com.labcqrs.javaspringcqrs.common.delivery.ReplayRequest;
@@ -47,6 +49,20 @@ class ProjectionReplayController {
             return ResponseEntity.badRequest().build();
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(quarantine.fetch(productId, offset, limit));
+    }
+
+    /** Confirma a correção somente após a atualização condicional da inbox. */
+    @PutMapping("/internal/dlt/payload")
+    ResponseEntity<Void> correctPayload(@RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false)
+            String authorization, @RequestBody PayloadCorrection request) {
+        if (!ReplayAccess.authorized(token, authorization)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).header(HttpHeaders.WWW_AUTHENTICATE, "Bearer").build();
+        }
+        if (!request.stage().equals("projection")) {
+            return ResponseEntity.badRequest().build();
+        }
+        return projections.correctPayload(request) ? ResponseEntity.noContent().build()
+                : ResponseEntity.status(HttpStatus.CONFLICT).build();
     }
 
     /** Aceita apenas a etapa de projeção. Retorna 202 ao reagendar a mensagem ou 204 se nada mudou. */

@@ -1,22 +1,22 @@
 package com.labcqrs.javaspringcqrs.command.infrastructure.adapter.in.rest;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataAccessException;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.client.RestClientException;
 
 import com.labcqrs.javaspringcqrs.command.application.QuarantineQuery;
 import com.labcqrs.javaspringcqrs.command.application.ReplayHandler;
 import com.labcqrs.javaspringcqrs.command.application.dto.QuarantinePage;
+import com.labcqrs.javaspringcqrs.common.delivery.PayloadCorrection;
 import com.labcqrs.javaspringcqrs.common.delivery.ReplayAccess;
 import com.labcqrs.javaspringcqrs.common.delivery.ReplayRequest;
 
@@ -57,15 +57,25 @@ public class DeadLetterController {
         if (productId != null && productKey != null && !productId.equals(productKey)) {
             return ResponseEntity.badRequest().build();
         }
-        try {
-            var result = quarantine.list(stage, productId != null ? productId : productKey, page, size);
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
-        } catch (IllegalArgumentException invalid) {
-            return ResponseEntity.badRequest().build();
-        } catch (RestClientException | DataAccessException ex) {
-            log.warn("Cannot load quarantine list: {}", ex.getClass().getSimpleName());
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
+        var result = quarantine.list(stage, productId != null ? productId : productKey, page, size);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(result);
+    }
+
+    /** Corrige o registro retido e devolve a identidade atualizada para o reprocessamento manual. */
+    @PutMapping("/api/v1/dlt/payload")
+    public ResponseEntity<ReplayRequest> correctPayload(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
+            @RequestBody PayloadCorrection request) {
+        if (!ReplayAccess.authorized(token, authorization)) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).header(HttpHeaders.WWW_AUTHENTICATE, "Bearer").build();
         }
+        if (!handler.correctPayload(request)) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).build();
+        }
+        var next = request.nextReplay();
+        log.info("DLT payload corrected stage={} source={} product={} version={}",
+                next.stage(), next.sourceId(), next.productKey(), next.replayVersion());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(next);
     }
 
     /**
@@ -78,13 +88,8 @@ public class DeadLetterController {
         if (!ReplayAccess.authorized(token, authorization)) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).header(HttpHeaders.WWW_AUTHENTICATE, "Bearer").build();
         }
-        boolean accepted;
-        try {
-            accepted = handler.execute(request.stage(), request.sourceId(), request.productKey(), request.replayVersion());
-        } catch (RestClientException ex) {
-            log.warn("Cannot confirm projection replay for {}: {}", request.sourceId(), ex.getClass().getSimpleName());
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).build();
-        }
+        boolean accepted = handler.execute(request.stage(), request.sourceId(), request.productKey(),
+                request.replayVersion());
         log.info("DLT replay stage={} source={} version={} accepted={}",
                 request.stage(), request.sourceId(), request.replayVersion(), accepted);
         return accepted ? ResponseEntity.accepted().build() : ResponseEntity.noContent().build();
