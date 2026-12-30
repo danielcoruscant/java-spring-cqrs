@@ -1,6 +1,5 @@
 package com.labcqrs.javaspringcqrs.query.controller;
 
-import java.util.ArrayList;
 import java.util.List;
 
 import org.springframework.http.HttpStatus;
@@ -16,24 +15,25 @@ import com.labcqrs.javaspringcqrs.query.service.ProductQueryService;
 
 import lombok.AllArgsConstructor;
 
+/** Disponibiliza a projeção de produtos pela API de leitura. */
 @RestController
 @RequestMapping("/api/v1/products/query")
 @AllArgsConstructor
 public class ProductQueryController {
 
-    final private ProductQueryService productQueryService;
+    private final ProductQueryService productQueryService;
 
+    /** Lista os produtos ativos e aplica a busca por nome quando o parâmetro é informado. */
     @GetMapping
     @ResponseStatus(HttpStatus.OK)
     public List<Product> getAllProducts(@RequestParam(required = false) final String name) {
         if (name != null) {
-            List<Product> products = new ArrayList<>();
-            productQueryService.getProductsByName(name).forEach(products::add);
-            return products;
+            return productQueryService.getProductsByName(name);
         }
         return productQueryService.getAllProducts();
     }
 
+    /** Consulta um produto pelo ID, incluindo as avaliações já projetadas. */
     @GetMapping("/{id}")
     @ResponseStatus(HttpStatus.OK)
     public Product getProductById(@PathVariable final Integer id) {

@@ -25,8 +25,10 @@ import com.labcqrs.javaspringcqrs.query.controller.ProductQueryController;
 import com.labcqrs.javaspringcqrs.query.repository.ProductRepository;
 import com.labcqrs.javaspringcqrs.query.service.ProductQueryService;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties =
-        "spring.mongodb.uri=mongodb://127.0.0.1:1/query?serverSelectionTimeoutMS=1000")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.kafka.listener.auto-startup=false",
+        "projection.scheduling.enabled=false",
+        "spring.mongodb.uri=mongodb://127.0.0.1:1/query?serverSelectionTimeoutMS=1000"})
 class QueryApplicationTest {
 
     @Autowired

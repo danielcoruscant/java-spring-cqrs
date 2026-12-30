@@ -2,76 +2,70 @@ package com.labcqrs.javaspringcqrs.query.consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import java.math.BigDecimal;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
 
-import com.labcqrs.javaspringcqrs.common.domain.event.CommandEvent;
-import com.labcqrs.javaspringcqrs.common.domain.event.EventType;
+import com.labcqrs.javaspringcqrs.common.domain.event.ProductEventPayload;
+import com.labcqrs.javaspringcqrs.common.domain.event.ReviewEventPayload;
 import com.labcqrs.javaspringcqrs.query.domain.Product;
 import com.labcqrs.javaspringcqrs.query.domain.Review;
-import com.labcqrs.javaspringcqrs.query.service.ProductQueryService;
+import com.labcqrs.javaspringcqrs.query.service.ProductProjectionService;
+
+import tools.jackson.databind.json.JsonMapper;
 
 class ProductConsumerTest {
-
-    private final ProductQueryService service = mock(ProductQueryService.class);
-    private final ProductConsumer consumer = new ProductConsumer(service);
+    private final ProductProjectionService service = mock(ProductProjectionService.class);
+    private final ProductConsumer consumer = new ProductConsumer(service, JsonMapper.builder().build());
 
     @ParameterizedTest
     @ValueSource(strings = { "", ",\"reviews\":null" })
-    void consumesSerializedCreatedEventWithoutReviews(String reviews) {
-        String json = """
-                {"eventType":"PRODUCT_CREATED","payload":{"id":1,"name":"Product",\
+    void acceptsLegacyProduct(String reviews) {
+        consumer.processProductMessage("1", """
+                {"eventType":"PRODUCT_CREATED","payload":{"id":1,"name":"Product",
                 "description":"Description","value":12.50,"imageUrl":"image"%s}}
-                """.formatted(reviews);
-        var deserializer = new JacksonJsonDeserializer<>(CommandEvent.class);
-        CommandEvent<?> event = deserializer.deserialize("tp-query", json.getBytes(StandardCharsets.UTF_8));
-
-        consumer.processProductMessage(event);
-
-        verify(service).save(new Product(1, "Product", "Description", new BigDecimal("12.5"), "image", List.of()));
-        verify(service, never()).update(any());
-        deserializer.close();
+                """.formatted(reviews));
+        verify(service).create(null, new ProductEventPayload(1, "Product", "Description",
+                new BigDecimal("12.5"), "image"));
     }
 
     @Test
-    void consumesUpdatedEventWithoutReviews() {
-        var payload = Map.of("id", 1, "name", "Updated", "description", "Description",
-                "value", new BigDecimal("12.50"), "imageUrl", "image");
-
-        consumer.processProductMessage(new CommandEvent<>(EventType.PRODUCT_UPDATED, payload));
-
-        verify(service).update(new Product(1, "Updated", "Description", new BigDecimal("12.50"), "image", List.of()));
-        verify(service, never()).save(any());
-    }
-
-    @Test
-    void consumesReviewEventUsingProductId() {
-        String json = """
-                {"eventType":"REVIEW_CREATED","payload":{"id":7,"userName":"User",\
+    void propagatesSequenceAndProductId() {
+        consumer.processProductMessage("42", """
+                {"eventId":31,"eventType":"PRODUCT_UPDATED","payload":{"id":42,"name":"Updated",
+                "description":"Description","value":12.5,"imageUrl":"image"}}
+                """);
+        consumer.processProductMessage("42", """
+                {"eventId":32,"eventType":"REVIEW_CREATED","payload":{"id":7,"userName":"User",
                 "rating":5,"productId":42}}
-                """;
-        var deserializer = new JacksonJsonDeserializer<>(CommandEvent.class);
-        CommandEvent<?> event = deserializer.deserialize("tp-query", json.getBytes(StandardCharsets.UTF_8));
+                """);
+        consumer.processProductMessage("42", """
+                {"eventId":33,"eventType":"PRODUCT_DELETED","payload":42}
+                """);
+        verify(service).update(31L, new ProductEventPayload(42, "Updated", "Description",
+                new BigDecimal("12.5"), "image"));
+        verify(service).addReview(32L, new ReviewEventPayload(7, "User", 5, 42));
+        verify(service).delete(33L, 42);
+    }
 
-        consumer.processProductMessage(event);
-
-        verify(service).addReview(42, new Review("7", "User", 5));
-        deserializer.close();
+    @Test
+    void neverAppliesAnEventUnderAnotherProductsKey() {
+        assertThrows(IllegalArgumentException.class, () -> consumer.processProductMessage("2", """
+                {"eventId":33,"eventType":"PRODUCT_DELETED","payload":42}
+                """));
+        assertThrows(IllegalArgumentException.class, () -> consumer.processProductMessage("2", """
+                {"eventId":34,"eventType":"PRODUCT_CREATED","payload":{}}
+                """));
+        verifyNoInteractions(service);
     }
 
     @Test

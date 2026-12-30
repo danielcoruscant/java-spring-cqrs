@@ -1,41 +1,32 @@
 package com.labcqrs.javaspringcqrs.command.domain;
 
 import java.math.BigDecimal;
-import java.util.List;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
+/** Produto do modelo de escrita. Cada alteração produz uma nova instância com a mesma identidade. */
+public record Product(Integer id, String name, String description, String imageUrl, BigDecimal value) {
 
-import jakarta.persistence.CascadeType;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
-import jakarta.persistence.OneToMany;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
+    /** Exige nome e descrição preenchidos e um valor informado. */
+    public Product {
+        if (name == null || name.isBlank() || description == null || description.isBlank() || value == null) {
+            throw new IllegalArgumentException("Name, description and value are required");
+        }
+    }
 
-@Getter
-@Builder(toBuilder = true)
-@NoArgsConstructor
-@AllArgsConstructor
-@Entity(name = "products")
-public class Product {
+    /** Exige uma URL de imagem na criação e deixa o ID para a persistência. */
+    public static Product create(String name, String description, String imageUrl, BigDecimal value) {
+        if (imageUrl == null || imageUrl.isBlank()) {
+            throw new IllegalArgumentException("Image URL is required");
+        }
+        return new Product(null, name, description, imageUrl, value);
+    }
 
-    @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
-    private Integer id;
-    @Column(nullable = false)
-    private String name;
-    private String imageUrl;
-    @Column(nullable = false)
-    private String description;
-    @Column(nullable = false)
-    private BigDecimal value;
-    @JsonIgnore
-    @OneToMany(mappedBy = "product", cascade = CascadeType.ALL)
-    private List<Review> reviews;
+    /** Mantém o ID ao substituir os dados e permite omitir a imagem. */
+    public Product update(String name, String description, String imageUrl, BigDecimal value) {
+        return new Product(id, name, description, imageUrl, value);
+    }
 
+    /** Vincula uma nova avaliação ao ID deste produto. */
+    public Review review(String userName, Rating rating) {
+        return new Review(null, id, userName, rating);
+    }
 }

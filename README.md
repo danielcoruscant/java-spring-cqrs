@@ -1,0 +1,276 @@
+# Catálogo de produtos com CQRS
+
+O módulo `command` recebe alterações na porta 8080 e grava no MySQL. O módulo
+`query` atende consultas na porta 8082 com dados do MongoDB. A projeção é
+assíncrona. Um POST bem-sucedido confirma a gravação no MySQL e o registro do
+evento. O produto pode demorar a aparecer no GET.
+
+## Como executar
+
+Use Java 25, Docker e um broker Kafka com os tópicos `tp-query` e `tp-query.DLT`.
+As duas aplicações precisam de permissão de escrita na DLT. O Compose
+fornece MySQL e MongoDB. Por padrão, as aplicações usam o broker
+`192.168.200.20:9092`. Para usar outro, defina `KAFKA_BOOTSTRAP_SERVERS` nos
+dois processos. Para habilitar a consulta e o reprocessamento da DLT, configure o mesmo
+segredo `DLT_REPLAY_TOKEN` nas duas aplicações antes de iniciá-las. Sem ele, as
+chamadas administrativas da DLT são recusadas. As demais rotas continuam disponíveis.
+
+```sh
+docker compose up -d mysql mongo
+./mvnw clean package
+java -jar command/target/java-spring-cqrs-command-0.0.1-SNAPSHOT.jar
+```
+
+Em outro terminal, execute a aplicação de leitura.
+
+```sh
+java -jar query/target/java-spring-cqrs-query-0.0.1-SNAPSHOT.jar
+```
+
+| Método | Caminho | Operação |
+| --- | --- | --- |
+| POST | `/api/v1/products` | Cria um produto com nome, descrição, imagem e valor |
+| PUT | `/api/v1/products/{id}` | Atualiza o produto identificado pela rota |
+| DELETE | `/api/v1/products/{id}` | Exclui o produto e suas avaliações |
+| POST | `/api/v1/reviews` | Registra `productId`, `userName` e `rating` de 0 a 5 |
+| GET | `/api/v1/dlt` | Lista as pendências manuais e quarentenas, com filtros por produto e etapa |
+| POST | `/api/v1/dlt/reprocess` | Solicita a retomada de um evento pendente ou em quarentena |
+| GET | `/api/v1/products/query` | Lista os produtos, com filtro opcional `?name=...` |
+| GET | `/api/v1/products/query/{id}` | Consulta um produto e suas avaliações |
+
+## Organização
+
+- **Escrita** — O controlador REST envia comandos pela porta `CommandBus`.
+  O `ProductCommandHandler` coordena o agregado `Product`, a entidade `Review`
+  e o objeto de valor `Rating`. O domínio depende apenas de Java. A aplicação usa também os contratos de consulta do módulo `common`.
+  A infraestrutura implementa as portas `ProductStore` e `EventOutbox` e
+  delimita a transação em `CommandConfiguration`.
+- **Leitura** — O controlador consulta o `ProductQueryService` e o repositório.
+  A `ProjectionInbox` registra as mensagens no MongoDB. O `ProjectionWorker`
+  entrega os eventos ao `ProductConsumer` e o `ProductProjectionService` aplica
+  cada mudança de forma atômica.
+- **Contratos** — O módulo `common` contém os tipos de evento e seus dados
+  de integração, o contrato da DLT e a política de retry. As entidades JPA ficam no adaptador de persistência.
+
+## Entrega, reprocessamento e operação
+
+1. O comando grava a alteração e o evento em `outbox_events` na mesma
+   transação. O Hibernate cria a tabela com a configuração local `ddl-auto=update`.
+   As alterações de um mesmo produto usam bloqueio de escrita antes da alocação
+   do identificador sequencial do evento.
+2. O publicador busca o evento mais antigo **de cada produto**. Se esse evento
+   estiver aguardando uma tentativa ou em quarentena, a busca considera os
+   demais produtos. A publicação usa a chave `productId`. Após o ACK de
+   `tp-query`, o publicador remove a linha na mesma transação que a bloqueou.
+3. Antes de confirmar o offset, o consumidor grava a mensagem em
+   `projection_inbox`, com ID `tópico:partição:offset`. Uma reentrega do mesmo
+   registro pendente preserva as tentativas e a quarentena. Se o MongoDB
+   estiver indisponível, o consumidor mantém o offset pendente e repete a
+   gravação com backoff até recuperar o armazenamento.
+4. O worker agrupa por chave e escolhe o menor offset antes de verificar o
+   horário da tentativa. A reserva da mensagem expira em 90 segundos se a
+   instância cair. A projeção avança `lastEventId` junto com a alteração e
+   mantém um marcador em exclusões. Isso permite reentrega após uma falha
+   entre aplicar a alteração e remover a mensagem da entrada.
+
+### Tentativas e isolamento
+
+| Configuração | Padrão | Uso |
+| --- | ---: | --- |
+| `delivery.retry.max-attempts` | 5 | Total de tentativas por etapa, incluindo a primeira |
+| `delivery.retry.max-dlt-attempts` | 5 | Total de tentativas de envio à DLT por ciclo, incluindo a primeira. Configure `DLT_MAX_ATTEMPTS` em cada serviço. |
+| `delivery.retry.initial-delay-ms` | 1000 | Espera inicial em milissegundos |
+| `delivery.retry.max-delay-ms` | 30000 | Limite por intervalo |
+| `outbox.poll-delay-ms` | 1000 | Intervalo entre ciclos de publicação |
+| `outbox.batch-size` | 100 | Máximo de tentativas por ciclo em cada instância do publicador |
+| `projection.poll-delay-ms` | 250 | Intervalo entre ciclos da projeção |
+
+Os intervalos mínimos são 1, 2, 4 e 8 segundos. Cada ciclo usa até 100
+registros na outbox por padrão e até 100 produtos na projeção. A espera fica registrada
+em `nextAttemptAt` no MongoDB ou `next_attempt_at` no MySQL.
+
+### Publicadores concorrentes
+
+Configure `OUTBOX_BATCH_SIZE` com um inteiro positivo para mudar o lote por
+instância. Cada tentativa usa uma transação para um único evento. Se a busca
+não encontrar um evento disponível, o ciclo termina antes do limite.
+
+O Compose e o teste de integração usam a mesma imagem MySQL com InnoDB e
+`READ COMMITTED`. Em um banco externo, confira `@@transaction_isolation` na
+conexão da aplicação. A consulta usa `FOR UPDATE SKIP LOCKED` para pular
+linhas bloqueadas por outros publicadores. Se o primeiro evento do produto A
+estiver bloqueado, aguardando uma tentativa ou em quarentena, o `NOT EXISTS`
+retém os eventos seguintes de A. Outro publicador pode processar o produto B
+nesse intervalo. A chave Kafka continua sendo `productId`.
+
+O bloqueio permanece até o fim da transação, inclusive durante o envio ao
+Kafka. Se o processo cair após o ACK e antes do commit, o evento poderá ser
+reenviado com o mesmo `eventId`. A projeção usa `lastEventId` para ignorar
+essa duplicata. Para executar os testes concorrentes, disponibilize o Docker
+e rode `./mvnw -pl command -am test`. Sem Docker o Testcontainers pula esses testes.
+
+### Quarentena
+
+Se a última tentativa falhar, a aplicação envia uma cópia a `tp-query.DLT`
+com a mesma chave. O JSON contém `stage` (`outbox` ou `projection`), `sourceId`,
+`productKey`, `attempts`, `error` (classe da exceção), `originalMessage` e `replayVersion`.
+Se o JSON da outbox estiver corrompido, o campo `originalMessage` contém o payload bruto.
+O envio à DLT tem seu próprio contador. O padrão é de cinco tentativas no total,
+com esperas mínimas de 1, 2, 4 e 8 segundos. O limite precisa ser positivo e conta
+chamadas da aplicação, independentemente das retentativas internas do produtor Kafka.
+Após o ACK, `deadLetteredAt` registra a confirmação. Se a última tentativa também
+falhar, a aplicação suspende os envios automáticos e registra uma pendência manual.
+Um timeout pode indicar que a confirmação se perdeu mesmo que o broker tenha recebido o evento.
+
+A entrega é pelo menos uma vez. Uma queda após o ACK pode duplicar uma mensagem
+na DLT. Para correlacionar duplicatas, use `stage`, `sourceId` e `replayVersion`. Monitore
+a DLT, as tentativas de publicação, a idade dos registros pendentes e o atraso
+do grupo `labcqrs-group`. O atraso Kafka pode estar zerado com projeções pendentes.
+
+### Avaliar falhas no envio à DLT
+
+No MySQL, a transação da Outbox grava uma linha em `pending_dlt_events`.
+A chave `event_id` referencia `outbox_events.id` e mantém uma única pendência
+por evento. O payload e a posição original ficam na Outbox. O Hibernate cria a
+tabela com o `ddl-auto=update` local. Atualize os publicadores antigos antes de
+retomar a publicação, pois eles desconhecem a tabela de pendências.
+
+No MongoDB, a projeção grava o campo `pendingDlt` no próprio documento de
+`projection_inbox` e libera a reserva na mesma atualização. Nas duas etapas,
+os demais produtos continuam avançando. Os eventos posteriores do mesmo produto
+aguardam a resolução da pendência.
+
+1. Consulte `GET /api/v1/dlt` e procure itens com `pendingDlt` preenchido.
+   `pendingDlt.since` indica quando os envios pararam, `failures` informa o total
+   de falhas na DLT e `pendingDlt.error` contém a classe do último erro de envio.
+   O campo `error` do evento preserva o erro original. Se uma configuração nova
+   já encontrar o limite atingido, a pendência pode não ter a classe do erro da DLT.
+2. Investigue a causa original e a disponibilidade do tópico. Monitore também
+   a idade e o volume das pendências locais, que podem não aparecer no Kafka.
+3. Depois de corrigir o problema, use `POST /api/v1/dlt/reprocess` com a identidade
+   e versão listadas. A API libera o evento para a operação original. No MySQL,
+   a remoção da pendência e a liberação da Outbox ocorrem na mesma transação.
+   Evite remover registros diretamente no banco.
+
+Para conferir as pendências da escrita sem expor o conteúdo das mensagens, use
+
+```sql
+SELECT p.event_id, e.product_id, e.event_type, e.replay_version,
+       e.attempts, e.last_error, e.dlt_failures, p.dlt_error, p.pending_since
+FROM pending_dlt_events p
+JOIN outbox_events e ON e.id = p.event_id
+ORDER BY p.pending_since, p.event_id;
+```
+
+### Listar eventos que aguardam ação manual
+
+Use `GET /api/v1/dlt` no serviço `command` (porta 8080) com o mesmo token
+administrativo do reprocessamento. O endpoint inclui eventos com confirmação
+da DLT (`deadLetteredAt`) e pendências sem confirmação (`pendingDlt`). A listagem
+exclui tentativas em curso, eventos liberados e cópias históricas do Kafka.
+
+```sh
+curl -sS -H "Authorization: Bearer $DLT_REPLAY_TOKEN" \
+  'http://localhost:8080/api/v1/dlt?productId=42&stage=projection&page=0&size=20'
+```
+
+| Parâmetro opcional | Uso |
+| --- | --- |
+| `productId` | Filtra por ID inteiro positivo. `productKey` é aceito como nome alternativo para o mesmo ID. |
+| `stage` | Aceita `outbox` ou `projection`. Sem o parâmetro, consulta as duas etapas. |
+| `page` | Número da página, começando em 0. |
+| `size` | Quantidade de itens por página, de 1 a 100. O padrão é 20. |
+
+Neste exemplo, apenas um evento corresponde aos filtros.
+
+```json
+{
+  "content": [
+    {
+      "stage": "projection",
+      "sourceId": "tp-query:0:123",
+      "productKey": "42",
+      "replayVersion": 0,
+      "deadLetteredAt": "2026-12-28T12:00:00Z",
+      "attempts": 5,
+      "error": "java.lang.IllegalStateException"
+    }
+  ],
+  "page": 0,
+  "size": 20,
+  "totalElements": 1,
+  "totalPages": 1
+}
+```
+
+A paginação é única para as duas fontes. Primeiro vêm os registros da outbox,
+depois os da projeção. Cada etapa é ordenada por data de quarentena ou pendência decrescente,
+com desempate pelo ID de origem decrescente. A lista reflete o estado atual e pode
+mudar entre requisições. Atualize a página depois de liberar um evento.
+
+Uma página sem resultados retorna HTTP 200 com `content` vazio. Filtros ou
+paginação inválidos retornam 400. Token ausente ou incorreto retorna 401.
+Se uma fonte necessária estiver indisponível, a API retorna 503 para evitar
+totais parciais. O filtro `stage=outbox` dispensa o serviço de leitura.
+
+### Reprocessar um evento em quarentena ou pendente
+
+Quando uma falha de A1 retém A2, B1 pode avançar na mesma partição. A1 permanece
+na base de origem mesmo após o envio à DLT. Corrija a causa da falha antes
+de solicitar o reprocessamento. A API preserva o conteúdo original, a chave,
+o identificador e a posição. Ela não edita o payload nem remove mensagens da DLT.
+
+Use `POST /api/v1/dlt/reprocess` no serviço `command` com o item escolhido em
+`content` ou apenas seus campos `stage`, `sourceId`, `productKey` e `replayVersion`.
+A listagem omite o conteúdo original do evento. Para registros anteriores à criação de
+`replayVersion`, use zero. O primeiro exemplo libera uma projeção no MongoDB.
+
+```sh
+curl -i -X POST http://localhost:8080/api/v1/dlt/reprocess \
+  -H "Authorization: Bearer $DLT_REPLAY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"stage":"projection","sourceId":"tp-query:0:123","productKey":"42","replayVersion":0}'
+```
+
+Para uma falha de publicação no MySQL, use a mesma rota com o ID da outbox.
+
+```json
+{"stage":"outbox","sourceId":"87","productKey":"42","replayVersion":0}
+```
+
+| HTTP | Resultado |
+| --- | --- |
+| 202 | O registro original foi liberado. O processamento continua em segundo plano. |
+| 204 | Nenhuma alteração. Não há pendência ou quarentena correspondente na primeira posição desse produto e versão. |
+| 400 | Etapa, identificador ou versão inválidos. |
+| 401 | Token ausente, incorreto ou sem configuração. |
+| 503 | O serviço de escrita não conseguiu confirmar a operação no serviço de leitura. Repita a mesma requisição. |
+
+Para `projection`, o serviço de escrita encaminha a solicitação à rota interna
+`/internal/dlt/reprocess` no serviço de leitura. Configure `DLT_QUERY_URL`
+no `command` se o endereço diferir de `http://localhost:8082`. Use TLS fora
+do ambiente local e restrinja o acesso à rota interna.
+
+Somente o primeiro evento da fila do produto, pendente ou em quarentena, pode voltar ao
+processamento. A operação zera os contadores, incrementa `replayVersion` e libera
+a posição original. Chamadas concorrentes para a mesma versão têm um único
+efeito. Se A1 falhar de novo e voltar à DLT, a mensagem terá uma nova versão.
+Repetir a solicitação antiga não libera essa nova quarentena. Após o sucesso
+de A1, A2 avança automaticamente.
+
+A ordem por produto é necessária porque as avaliações são incrementais.
+Preserve a sequência da outbox e a chave de particionamento. Evite mudar
+a quantidade de partições com eventos em trânsito. A idempotência cobre
+reentregas do Kafka. Cada novo POST representa um comando independente.
+
+Ao migrar, pause os produtores antigos e deixe o consumidor escoar o tópico
+antes de ativar as novas escritas. Mensagens antigas sem `eventId` são aceitas
+enquanto o produto ainda não tiver uma sequência. A proteção contra atualizações
+antigas passa a valer com os eventos numerados.
+
+## Verificação
+
+Execute `./mvnw clean verify`. Com Docker disponível, o Testcontainers inicia
+MySQL e MongoDB isolados e o Spring Kafka fornece brokers de teste. Sem Docker,
+as duas classes de integração com contêineres são ignoradas. Os demais testes
+incluem HTTP, transações com H2 e falhas simuladas do Kafka.

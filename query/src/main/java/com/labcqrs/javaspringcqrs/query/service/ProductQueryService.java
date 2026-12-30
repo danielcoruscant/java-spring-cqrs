@@ -1,63 +1,35 @@
 package com.labcqrs.javaspringcqrs.query.service;
 
-import java.util.ArrayList;
 import java.util.List;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.labcqrs.javaspringcqrs.query.domain.Product;
-import com.labcqrs.javaspringcqrs.query.domain.Review;
 import com.labcqrs.javaspringcqrs.query.repository.ProductRepository;
 
-import lombok.AllArgsConstructor;
+import lombok.RequiredArgsConstructor;
 
+/** Atende às consultas usando a projeção disponível no MongoDB. */
 @Service
-@AllArgsConstructor
+@RequiredArgsConstructor
 public class ProductQueryService {
+    private final ProductRepository productRepository;
 
-    private ProductRepository productRepository;
-
+    /** Lista os produtos ativos com suas avaliações. */
     public List<Product> getAllProducts() {
         return productRepository.findAll();
     }
 
+    /** Retorna o produto ou responde com HTTP 404 quando a projeção não está visível. */
     public Product getProductById(Integer id) {
-        return productRepository.findById(id).orElseThrow(() -> new RuntimeException("Product not found"));
+        return productRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Product not found"));
     }
 
-    public Iterable<Product> getProductsByName(String name) {
+    /** Seleciona os produtos que contêm o trecho informado no nome. */
+    public List<Product> getProductsByName(String name) {
         return productRepository.findByNameContaining(name);
     }
-
-    public void save(Product product) {
-        productRepository.save(product);
-    }
-
-    public void update(Product product) {
-        var productSaved = productRepository.findById(product.id())
-                .orElseThrow(() -> new RuntimeException("Product not found"));
-        var productToUpdate = productSaved.toBuilder()
-                .name(product.name())
-                .description(product.description())
-                .value(product.value())
-                .imageUrl(product.imageUrl())
-                .build();
-        productRepository.save(productToUpdate);
-    }
-
-    public void deleteById(Integer id) {
-        productRepository.deleteById(id);
-    }
-
-    public void addReview(Integer productId, Review review) {
-        Product product = productRepository.findById(productId)
-                .orElseThrow(() -> new RuntimeException("Product not found"));
-        var reviews = new ArrayList<>(product.reviews());
-        reviews.add(review);
-        var updatedProduct = product.toBuilder()
-                .reviews(reviews)
-                .build();
-        productRepository.save(updatedProduct);
-    }
-
 }

@@ -1,5 +1,6 @@
 package com.labcqrs.javaspringcqrs.common.domain.event;
 
+/** Indica ao consumidor como interpretar o conteúdo e qual operação aplicar à projeção. */
 public enum EventType {
 
     PRODUCT_CREATED,

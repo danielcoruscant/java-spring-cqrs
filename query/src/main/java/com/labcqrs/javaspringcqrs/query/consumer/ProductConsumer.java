@@ -1,50 +1,54 @@
 package com.labcqrs.javaspringcqrs.query.consumer;
 
-import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
 import com.labcqrs.javaspringcqrs.common.domain.event.CommandEvent;
+import com.labcqrs.javaspringcqrs.common.domain.event.ProductEventPayload;
 import com.labcqrs.javaspringcqrs.common.domain.event.ReviewEventPayload;
-import com.labcqrs.javaspringcqrs.query.domain.Product;
-import com.labcqrs.javaspringcqrs.query.domain.Review;
-import com.labcqrs.javaspringcqrs.query.service.ProductQueryService;
+import com.labcqrs.javaspringcqrs.query.service.ProductProjectionService;
 
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import lombok.RequiredArgsConstructor;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+/** Interpreta a mensagem armazenada na inbox e encaminha cada tipo de evento à projeção de produtos. */
 @Component
-@AllArgsConstructor
-@Slf4j
+@RequiredArgsConstructor
 public class ProductConsumer {
+    private final ProductProjectionService projections;
+    private final ObjectMapper mapper;
 
-    final private ProductQueryService productQueryService;
-
-    @KafkaListener(topics = "tp-query")
-    public void processProductMessage(CommandEvent<?> commandMessage) {
-        switch (commandMessage.getEventType()) {
-            case PRODUCT_CREATED -> {
-                final var product = new ObjectMapper().convertValue(commandMessage.getPayload(), Product.class);
-                productQueryService.save(product);
-            }
-            case PRODUCT_UPDATED -> {
-                final var product = new ObjectMapper().convertValue(commandMessage.getPayload(), Product.class);
-                productQueryService.update(product);
-            }
-            case PRODUCT_DELETED -> {
-                final var productId = new ObjectMapper().convertValue(commandMessage.getPayload(), Integer.class);
-                productQueryService.deleteById(productId);
-            }
-            case REVIEW_CREATED -> {
-                final var reviewEvent = new ObjectMapper().convertValue(commandMessage.getPayload(), ReviewEventPayload.class);
-                final var review = new ObjectMapper().convertValue(reviewEvent, Review.class);
-
-                productQueryService.addReview(reviewEvent.productId(), review);
-            }
-            default -> {
-                log.error("Unknown event type: {}", commandMessage.getEventType());
-            }
+    /**
+     * Valida a chave antes de converter o conteúdo. Falhas de leitura ou de projeção voltam ao worker para
+     * nova tentativa.
+     */
+    public void processProductMessage(String key, String message) {
+        CommandEvent<JsonNode> event = mapper.readValue(message, new TypeReference<>() {});
+        var payload = event.payload();
+        // A chave define a ordem de processamento e precisa identificar o mesmo produto do evento.
+        if (!key.equals(productKey(payload))) {
+            throw new IllegalArgumentException("Kafka key and product ID differ");
+        }
+        var id = event.eventId();
+        switch (event.eventType()) {
+            case PRODUCT_CREATED -> projections.create(id, mapper.treeToValue(payload, ProductEventPayload.class));
+            case PRODUCT_UPDATED -> projections.update(id, mapper.treeToValue(payload, ProductEventPayload.class));
+            case PRODUCT_DELETED -> projections.delete(id, mapper.treeToValue(payload, Integer.class));
+            case REVIEW_CREATED -> projections.addReview(id, mapper.treeToValue(payload, ReviewEventPayload.class));
         }
     }
 
+    /**
+     * Lê o ID numérico da exclusão, o {@code productId} da avaliação ou o {@code id} do produto. Rejeita IDs
+     * ausentes ou não inteiros.
+     */
+    static String productKey(JsonNode payload) {
+        var id = payload.isNumber() ? payload
+                : payload.has("productId") ? payload.get("productId") : payload.get("id");
+        if (id == null || !id.isIntegralNumber()) {
+            throw new IllegalArgumentException("Missing product ID");
+        }
+        return Integer.toString(id.asInt());
+    }
 }

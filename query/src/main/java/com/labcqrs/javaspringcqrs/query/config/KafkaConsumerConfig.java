@@ -1,41 +1,33 @@
 package com.labcqrs.javaspringcqrs.query.config;
 
-import java.util.HashMap;
 import java.util.Map;
 
-import org.apache.kafka.clients.consumer.ConsumerConfig;
-import org.apache.kafka.common.serialization.StringDeserializer;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.kafka.annotation.EnableKafka;
-import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
-import org.springframework.kafka.core.ConsumerFactory;
-import org.springframework.kafka.core.DefaultKafkaConsumerFactory;
-import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
+import org.springframework.kafka.listener.DefaultErrorHandler;
+import org.springframework.util.backoff.ExponentialBackOff;
 
-import com.labcqrs.javaspringcqrs.common.domain.event.CommandEvent;
+import com.labcqrs.javaspringcqrs.common.delivery.RetryPolicy;
 
-@EnableKafka
+/** Configura as tentativas de entrega e a recuperação de falhas na gravação da inbox. */
 @Configuration
-public class KafkaConsumerConfig {
-
+class KafkaConsumerConfig {
+    /** Monta a política com limites separados para a projeção e o envio à DLT. */
     @Bean
-    public ConsumerFactory<String, CommandEvent<?>> consumerFactory() {
-        Map<String, Object> configProps = new HashMap<>();
-        configProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, "192.168.200.20:9092");
-        configProps.put(ConsumerConfig.GROUP_ID_CONFIG, "labcqrs-group");
-        configProps.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class);
-        configProps.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, JacksonJsonDeserializer.class);
-        configProps.put(JacksonJsonDeserializer.TRUSTED_PACKAGES, "com.labcqrs.javaspringcqrs.common.*,");
-        return new DefaultKafkaConsumerFactory<>(configProps, new StringDeserializer(),
-                new JacksonJsonDeserializer<>(CommandEvent.class));
+    RetryPolicy retryPolicy(@Value("${delivery.retry.max-attempts}") int maxAttempts,
+            @Value("${delivery.retry.max-dlt-attempts}") int maxDltAttempts,
+            @Value("${delivery.retry.initial-delay-ms}") long initial, @Value("${delivery.retry.max-delay-ms}") long max) {
+        return new RetryPolicy(maxAttempts, initial, max, maxDltAttempts);
     }
 
+    /** Repete a entrega do Kafka com espera crescente enquanto a inbox não conseguir persistir a mensagem. */
     @Bean
-    public ConcurrentKafkaListenerContainerFactory<String, CommandEvent<?>> kafkaListenerContainerFactory() {
-        ConcurrentKafkaListenerContainerFactory<String, CommandEvent<?>> factory = new ConcurrentKafkaListenerContainerFactory<>();
-        factory.setConsumerFactory(consumerFactory());
-        return factory;
+    DefaultErrorHandler inboxErrorHandler(RetryPolicy retry) {
+        var backoff = new ExponentialBackOff(retry.initialDelayMs(), 2);
+        backoff.setMaxInterval(retry.maxDelayMs());
+        var handler = new DefaultErrorHandler(backoff);
+        handler.setClassifications(Map.of(), true);
+        return handler;
     }
-
 }
