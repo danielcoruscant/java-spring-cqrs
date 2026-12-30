@@ -60,6 +60,7 @@ import tools.jackson.databind.ObjectMapper;
 @Testcontainers(disabledWithoutDocker = true)
 class ProductProjectionTest {
     @Container
+    @SuppressWarnings("resource") // Testcontainers closes @Container fields automatically.
     static final GenericContainer<?> MONGO = new GenericContainer<>("mongo:latest").withExposedPorts(27017);
 
     @Autowired ProductProjectionService projection;

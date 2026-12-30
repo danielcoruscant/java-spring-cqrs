@@ -1,4 +1,0 @@
--------------------------------------------------------------------------------
-Test set: com.labcqrs.javaspringcqrs.command.OutboxIntegrationTest
--------------------------------------------------------------------------------
-Tests run: 10, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 13.25 s -- in com.labcqrs.javaspringcqrs.command.OutboxIntegrationTest
