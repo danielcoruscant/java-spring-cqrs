@@ -6,12 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.times;
-import static org.mockito.Mockito.verify;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -21,8 +15,6 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 
-import org.apache.kafka.clients.consumer.KafkaConsumer;
-import org.apache.kafka.common.serialization.StringDeserializer;
 import org.bson.Document;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,29 +24,26 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.kafka.core.KafkaTemplate;
-import org.springframework.kafka.test.EmbeddedKafkaBroker;
-import org.springframework.kafka.test.utils.KafkaTestUtils;
 import org.springframework.kafka.test.context.EmbeddedKafka;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-import com.labcqrs.javaspringcqrs.common.delivery.DeadLetter;
 import com.labcqrs.javaspringcqrs.common.domain.event.ProductEventPayload;
 import com.labcqrs.javaspringcqrs.common.domain.event.ReviewEventPayload;
+import com.labcqrs.javaspringcqrs.query.consumer.LegacyProjectionQuarantine;
 import com.labcqrs.javaspringcqrs.query.domain.Review;
 import com.labcqrs.javaspringcqrs.query.repository.ProductRepository;
 
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "delivery.replay.token=admin-test", "delivery.retry.max-attempts=3", "delivery.retry.initial-delay-ms=100",
-        "delivery.retry.max-delay-ms=300", "delivery.retry.max-dlt-attempts=2", "projection.poll-delay-ms=50"})
-@EmbeddedKafka(partitions = 1, topics = {"tp-query", "tp-query.DLT"},
+        "delivery.retry.max-attempts=3", "delivery.retry.initial-delay-ms=100",
+        "delivery.retry.max-delay-ms=300", "projection.poll-delay-ms=50"})
+@EmbeddedKafka(partitions = 1, topics = "tp-query",
         bootstrapServersProperty = "spring.kafka.bootstrap-servers")
 @DirtiesContext
 @Testcontainers(disabledWithoutDocker = true)
@@ -65,7 +54,6 @@ class ProductProjectionTest {
 
     @Autowired ProductProjectionService projection;
     @Autowired ProductRepository reads;
-    @MockitoSpyBean KafkaTemplate<?, ?> producer;
     @LocalServerPort int port;
 
     @DynamicPropertySource
@@ -102,7 +90,7 @@ class ProductProjectionTest {
 
     @Test
     void quarantinesOnlyFailedProductThenReplaysInOrder(@Autowired KafkaTemplate<String, String> kafka,
-            @Autowired EmbeddedKafkaBroker broker, @Autowired MongoTemplate mongo, @Autowired ObjectMapper mapper) throws Exception {
+            @Autowired MongoTemplate mongo, @Autowired ObjectMapper mapper) throws Exception {
         var created = """
                 {"eventId":50,"eventType":"PRODUCT_CREATED","payload":{"id":55,"name":"First",
                 "description":"Product","imageUrl":"image","value":10.50}}
@@ -115,97 +103,80 @@ class ProductProjectionTest {
                 {"eventId":52,"eventType":"PRODUCT_UPDATED","payload":{"id":55,"name":"After",
                 "description":"Product","imageUrl":"image","value":12.34}}
                 """;
-        try (var dlt = new KafkaConsumer<>(KafkaTestUtils.consumerProps(broker, "dlt-test", false),
-                new StringDeserializer(), new StringDeserializer())) {
-            dlt.subscribe(List.of(DeadLetter.TOPIC));
-            kafka.send("tp-query", "55", created).join();
-            var source = kafka.send("tp-query", "55", failed).join().getRecordMetadata();
-            kafka.send("tp-query", "55", update).join();
-            kafka.send("tp-query", "56", created.replace("55", "56")).join();
+        kafka.send("tp-query", "55", created).join();
+        var source = kafka.send("tp-query", "55", failed).join().getRecordMetadata();
+        kafka.send("tp-query", "55", update).join();
+        kafka.send("tp-query", "56", created.replace("55", "56")).join();
 
-            var record = KafkaTestUtils.getSingleRecord(dlt, DeadLetter.TOPIC, Duration.ofSeconds(15));
-            var letter = mapper.readValue(record.value(), DeadLetter.class);
-            assertEquals("55", record.key());
-            assertEquals("projection", letter.stage());
-            assertEquals("tp-query:0:" + source.offset(), letter.sourceId());
-            assertEquals(failed, letter.originalMessage());
-            assertEquals(3, letter.attempts());
+        var sourceId = "tp-query:0:" + source.offset();
+        var head = Query.query(Criteria.where("_id").is(sourceId).and("deadLetteredAt").ne(null));
+        await().atMost(Duration.ofSeconds(10)).until(() -> mongo.exists(head, "projection_inbox")
+                && reads.findById(56).isPresent());
+        assertEquals("First", reads.findById(55).orElseThrow().name());
+        assertEquals(2, mongo.count(Query.query(Criteria.where("productKey").is("55")), "projection_inbox"));
 
-            var head = Query.query(Criteria.where("_id").is(letter.sourceId()).and("deadLetteredAt").ne(null));
-            await().atMost(Duration.ofSeconds(10)).until(() -> mongo.exists(head, "projection_inbox")
-                    && reads.findById(56).isPresent());
+        var retained = mongo.findOne(head, Document.class, "projection_inbox");
+        assertEquals(failed, retained.getString("message"));
+        assertEquals(3, retained.getInteger("attempts"));
+        var body = """
+                {"stage":"projection","sourceId":"%s","productKey":"55","replayVersion":0}
+                """.formatted(sourceId);
+        try (var client = HttpClient.newHttpClient()) {
+            assertEquals(204, client.send(request(body.replace("55", "56")),
+                    HttpResponse.BodyHandlers.discarding()).statusCode());
+            var firstReplay = request(body);
+            assertEquals(202, client.send(firstReplay, HttpResponse.BodyHandlers.discarding()).statusCode());
+            await().atMost(Duration.ofSeconds(10)).until(() -> mongo.exists(head, "projection_inbox"));
+            assertEquals(1L, mongo.findOne(head, Document.class, "projection_inbox").getLong("replayVersion"));
+            assertEquals(204, client.send(firstReplay, HttpResponse.BodyHandlers.discarding()).statusCode());
             assertEquals("First", reads.findById(55).orElseThrow().name());
-            assertEquals(2, mongo.count(Query.query(Criteria.where("productKey").is("55")), "projection_inbox"));
 
-            assertEquals(0L, letter.replayVersion());
-            var body = """
-                    {"stage":"projection","sourceId":"%s","productKey":"55","replayVersion":0}
-                    """.formatted(letter.sourceId());
-            try (var client = HttpClient.newHttpClient()) {
-                assertEquals(401, client.send(request(body, "wrong"), HttpResponse.BodyHandlers.discarding()).statusCode());
-                assertEquals(204, client.send(request(body.replace("55", "56"), "admin-test"),
-                        HttpResponse.BodyHandlers.discarding()).statusCode());
-                var firstReplay = request(body, "admin-test");
-                assertEquals(202, client.send(firstReplay, HttpResponse.BodyHandlers.discarding()).statusCode());
-                var second = KafkaTestUtils.getSingleRecord(dlt, DeadLetter.TOPIC, Duration.ofSeconds(15));
-                var nextLetter = mapper.readValue(second.value(), DeadLetter.class);
-                assertEquals(letter.sourceId(), nextLetter.sourceId());
-                assertEquals(1L, nextLetter.replayVersion());
-                await().atMost(Duration.ofSeconds(10)).until(() -> mongo.exists(head, "projection_inbox"));
-                assertEquals(204, client.send(firstReplay, HttpResponse.BodyHandlers.discarding()).statusCode());
-                assertEquals("First", reads.findById(55).orElseThrow().name());
-
-                var edit = """
-                        {"stage":"projection","sourceId":"%s","productKey":"55","replayVersion":1,
-                         "payload":{"id":9,"productId":55,"userName":"User","rating":5}}
-                        """.formatted(letter.sourceId());
-                assertEquals(401, client.send(correction(edit, "wrong"), HttpResponse.BodyHandlers.discarding())
-                        .statusCode());
-                assertEquals(400, client.send(correction(edit.replace("\"id\":9", "\"id\":10"), "admin-test"),
-                        HttpResponse.BodyHandlers.discarding()).statusCode());
-                var change = correction(edit, "admin-test");
-                var edits = java.util.stream.IntStream.range(0, 6)
-                        .mapToObj(i -> client.sendAsync(change, HttpResponse.BodyHandlers.discarding())).toList();
-                assertEquals(List.of(204, 409, 409, 409, 409, 409),
-                        edits.stream().map(call -> call.join().statusCode()).sorted().toList());
-                var saved = mongo.findOne(head, Document.class, "projection_inbox");
-                assertEquals(mapper.readTree(failed.replace(":8}", ":5}")), mapper.readTree(saved.getString("message")));
-                assertEquals(204, client.send(request(body.replace(":0}", ":1}"), "admin-test"),
-                        HttpResponse.BodyHandlers.discarding()).statusCode());
-                assertEquals("First", reads.findById(55).orElseThrow().name());
-                var page = mapper.readTree(list("offset=0&limit=20&productId=55", "admin-test").body());
-                assertEquals(1, page.get("totalElements").asInt());
-                var item = page.get("content").get(0);
-                assertEquals("projection", item.get("stage").asString());
-                assertEquals(letter.sourceId(), item.get("sourceId").asString());
-                assertEquals("55", item.get("productKey").asString());
-                assertEquals(2L, item.get("replayVersion").asLong());
-                assertEquals(3, item.get("attempts").asInt());
-                assertEquals("java.lang.IllegalArgumentException", item.get("error").asString());
-                assertTrue(item.hasNonNull("deadLetteredAt"));
-                assertEquals(7, item.size());
-                var replay = request(mapper.writeValueAsString(item), "admin-test");
-                var calls = java.util.stream.IntStream.range(0, 8)
-                        .mapToObj(i -> client.sendAsync(replay, HttpResponse.BodyHandlers.discarding())).toList();
-                var results = calls.stream().map(call -> call.join().statusCode()).sorted().toList();
-                assertEquals(List.of(202, 204, 204, 204, 204, 204, 204, 204), results);
-                var after = mapper.readTree(list("offset=0&limit=20&productId=55", "admin-test").body());
-                assertEquals(0, after.get("totalElements").asInt());
-            }
-
-            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
-                var recovered = reads.findById(55).orElseThrow();
-                assertEquals("After", recovered.name());
-                assertEquals(List.of(new Review("9", "User", 5)), recovered.reviews());
-            });
+            var edit = """
+                    {"stage":"projection","sourceId":"%s","productKey":"55","replayVersion":1,
+                     "payload":{"id":9,"productId":55,"userName":"User","rating":5}}
+                    """.formatted(sourceId);
+            assertEquals(400, client.send(correction(edit.replace("\"id\":9", "\"id\":10")),
+                    HttpResponse.BodyHandlers.discarding()).statusCode());
+            var change = correction(edit);
+            var edits = java.util.stream.IntStream.range(0, 6)
+                    .mapToObj(i -> client.sendAsync(change, HttpResponse.BodyHandlers.discarding())).toList();
+            assertEquals(List.of(204, 409, 409, 409, 409, 409),
+                    edits.stream().map(call -> call.join().statusCode()).sorted().toList());
+            var saved = mongo.findOne(head, Document.class, "projection_inbox");
+            assertEquals(mapper.readTree(failed.replace(":8}", ":5}")), mapper.readTree(saved.getString("message")));
+            assertEquals(204, client.send(request(body.replace(":0}", ":1}")),
+                    HttpResponse.BodyHandlers.discarding()).statusCode());
+            assertEquals("First", reads.findById(55).orElseThrow().name());
+            var page = mapper.readTree(list("offset=0&limit=20&productId=55").body());
+            assertEquals(1, page.get("totalElements").asInt());
+            var item = page.get("content").get(0);
+            assertEquals("projection", item.get("stage").asString());
+            assertEquals(sourceId, item.get("sourceId").asString());
+            assertEquals("55", item.get("productKey").asString());
+            assertEquals(2L, item.get("replayVersion").asLong());
+            assertEquals(3, item.get("attempts").asInt());
+            assertEquals("java.lang.IllegalArgumentException", item.get("error").asString());
+            assertTrue(item.hasNonNull("deadLetteredAt"));
+            assertEquals(7, item.size());
+            var replay = request(mapper.writeValueAsString(item));
+            var calls = java.util.stream.IntStream.range(0, 8)
+                    .mapToObj(i -> client.sendAsync(replay, HttpResponse.BodyHandlers.discarding())).toList();
+            var results = calls.stream().map(call -> call.join().statusCode()).sorted().toList();
+            assertEquals(List.of(202, 204, 204, 204, 204, 204, 204, 204), results);
+            var after = mapper.readTree(list("offset=0&limit=20&productId=55").body());
+            assertEquals(0, after.get("totalElements").asInt());
         }
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+            var recovered = reads.findById(55).orElseThrow();
+            assertEquals("After", recovered.name());
+            assertEquals(List.of(new Review("9", "User", 5)), recovered.reviews());
+        });
     }
 
     @Test
-    void retainsProjectionWhenDltFailsAndRecoversAfterManualReplay(@Autowired MongoTemplate mongo,
+    void holdsAlreadyExhaustedProjectionAndRecoversAfterManualReplay(@Autowired MongoTemplate mongo,
             @Autowired ObjectMapper mapper) throws Exception {
-        doThrow(new IllegalStateException("offline")).when(producer)
-                .send(eq(DeadLetter.TOPIC), argThat("73"::equals), any());
         var original = """
                 {"eventId":73,"eventType":"PRODUCT_CREATED","payload":{"id":73,"name":"Retained",
                 "description":"Product","imageUrl":"image","value":10.50}}
@@ -213,29 +184,26 @@ class ProductProjectionTest {
         var id = "tp-query:2:73";
         var entries = mongo.getCollection("projection_inbox");
         entries.insertOne(new Document("_id", id).append("productKey", "73").append("offset", 73L)
-                .append("attempts", 3).append("dltFailures", 0).append("lastError", "original")
+                .append("attempts", 3).append("lastError", "original")
                 .append("message", original).append("nextAttemptAt", new java.util.Date()));
-        var pending = Query.query(Criteria.where("_id").is(id).and("pendingDlt").ne(null));
+        var pending = Query.query(Criteria.where("_id").is(id).and("deadLetteredAt").ne(null));
         await().atMost(Duration.ofSeconds(10)).until(() -> mongo.exists(pending, "projection_inbox"));
         var stored = entries.find(new Document("_id", id)).first();
         assertEquals(original, stored.getString("message"));
         assertFalse(stored.containsKey("claim"));
         assertNull(stored.get("nextAttemptAt"));
-        var page = mapper.readTree(list("offset=0&limit=20&productId=73", "admin-test").body());
+        var page = mapper.readTree(list("offset=0&limit=20&productId=73").body());
         var item = page.get("content").get(0);
-        assertFalse(item.hasNonNull("deadLetteredAt"));
+        assertTrue(item.hasNonNull("deadLetteredAt"));
         assertFalse(item.has("message"));
-        assertEquals(2, item.get("pendingDlt").get("failures").asInt());
-        assertEquals("java.lang.IllegalStateException", item.get("pendingDlt").get("error").asString());
         assertEquals("original", item.get("error").asString());
-        var replay = request(mapper.writeValueAsString(item), "admin-test");
+        var replay = request(mapper.writeValueAsString(item));
         try (var client = HttpClient.newHttpClient()) {
             assertEquals(202, client.send(replay, HttpResponse.BodyHandlers.discarding()).statusCode());
             assertEquals(204, client.send(replay, HttpResponse.BodyHandlers.discarding()).statusCode());
         }
         await().atMost(Duration.ofSeconds(10)).until(() -> reads.findById(73).isPresent()
                 && entries.countDocuments(new Document("_id", id)) == 0);
-        verify(producer, times(2)).send(eq(DeadLetter.TOPIC), argThat("73"::equals), any());
     }
 
     @Test
@@ -249,14 +217,14 @@ class ProductProjectionTest {
         var valid = """
                 {"eventType":"PRODUCT_DELETED","trace":"legacy","payload":77}
                 """;
-        var pending = new Document("since", new java.util.Date()).append("failures", 3);
+        var pending = new java.util.Date();
         entries.insertOne(new Document(id).append("productKey", "76").append("offset", 76L)
-                .append("pendingDlt", pending).append("claim", "active").append("message", valid));
+                .append("deadLetteredAt", pending).append("claim", "active").append("message", valid));
         try (var client = HttpClient.newHttpClient()) {
-            var change = correction(edit, "admin-test");
+            var change = correction(edit);
             var discard = HttpResponse.BodyHandlers.discarding();
             assertEquals(400, client.send(correction(edit.replace("projection", "outbox")
-                    .replace("tp-query:2:76", "76"), "admin-test"), discard).statusCode());
+                    .replace("tp-query:2:76", "76")), discard).statusCode());
             assertEquals(409, client.send(change, discard).statusCode());
             entries.updateOne(id, new Document("$unset", new Document("claim", "")));
             for (String broken : List.of("{broken", "{}", valid.replace("PRODUCT_DELETED", "UNKNOWN"),
@@ -270,7 +238,7 @@ class ProductProjectionTest {
             assertEquals(409, client.send(change, discard).statusCode());
             var updated = entries.find(id).first();
             assertEquals(1L, updated.getLong("replayVersion"));
-            assertEquals(pending, updated.get("pendingDlt"));
+            assertEquals(pending, updated.get("deadLetteredAt"));
             assertEquals(mapper.readTree(valid.replace("77", "76")), mapper.readTree(updated.getString("message")));
         } finally {
             entries.deleteOne(id);
@@ -278,7 +246,8 @@ class ProductProjectionTest {
     }
 
     @Test
-    void readsExistingPendingDltWithLegacyTypeHint(@Autowired MongoTemplate mongo,
+    void migratesPendingQuarantineWithLegacyTypeHint(@Autowired MongoTemplate mongo,
+            @Autowired LegacyProjectionQuarantine migration,
             @Autowired ObjectMapper mapper) throws Exception {
         var records = mongo.getCollection("projection_inbox");
         var id = "tp-query:2:74";
@@ -288,12 +257,14 @@ class ProductProjectionTest {
         records.insertOne(new Document("_id", id).append("productKey", "74").append("offset", 74L)
                 .append("attempts", 3).append("pendingDlt", pending));
         try {
-            var response = list("offset=0&limit=20&productId=74", "admin-test");
+            migration.migrate();
+            migration.migrate();
+            var response = list("offset=0&limit=20&productId=74");
             assertEquals(200, response.statusCode());
             var item = mapper.readTree(response.body()).get("content").get(0);
             assertEquals(id, item.get("sourceId").asString());
-            assertEquals(3, item.get("pendingDlt").get("failures").asInt());
-            assertEquals("TimeoutException", item.get("pendingDlt").get("error").asString());
+            assertTrue(item.hasNonNull("deadLetteredAt"));
+            assertFalse(records.find(new Document("_id", id)).first().containsKey("pendingDlt"));
         } finally {
             records.deleteOne(new Document("_id", id));
         }
@@ -302,10 +273,9 @@ class ProductProjectionTest {
     @Test
     void pagesQuarantinedProjectionsWithoutReadingPayloads(@Autowired MongoTemplate mongo,
             @Autowired ObjectMapper mapper) throws Exception {
-        assertEquals(401, list("offset=0&limit=10", "wrong").statusCode());
         for (var bad : List.of("offset=-1&limit=1", "offset=0&limit=-1", "offset=0&limit=101",
                 "offset=0&limit=1&productId=0")) {
-            assertEquals(400, list(bad, "admin-test").statusCode());
+            assertEquals(400, list(bad).statusCode());
         }
         var records = mongo.getCollection("projection_inbox");
         for (int i = 1; i <= 3; i++) {
@@ -314,7 +284,7 @@ class ProductProjectionTest {
                     .append("deadLetteredAt", new java.util.Date(1000)).append("attempts", 5));
         }
         try {
-            var response = list("offset=1&limit=1", "admin-test");
+            var response = list("offset=1&limit=1");
             assertEquals(200, response.statusCode());
             var page = mapper.readTree(response.body());
             assertEquals(3, page.get("totalElements").asInt());
@@ -323,7 +293,7 @@ class ProductProjectionTest {
             assertEquals("tp-query:1:2", item.get("sourceId").asString());
             assertEquals(0, item.get("replayVersion").asInt());
             assertFalse(item.has("message"));
-            var count = mapper.readTree(list("offset=0&limit=0&productId=401", "admin-test").body());
+            var count = mapper.readTree(list("offset=0&limit=0&productId=401").body());
             assertEquals(1, count.get("totalElements").asInt());
             assertEquals(0, count.get("content").size());
         } finally {
@@ -331,23 +301,103 @@ class ProductProjectionTest {
         }
     }
 
-    private HttpResponse<String> list(String params, String token) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/dlt?" + params))
-                .header("Authorization", "Bearer " + token).GET().build();
+    @Test
+    void releasesOnlyMatchingVersionsAndProcessesByOffsetAfterBatch(@Autowired MongoTemplate mongo) throws Exception {
+        var records = mongo.getCollection("projection_inbox");
+        var product = new Document("productKey", "177");
+        var first = """
+                {"eventId":601,"eventType":"PRODUCT_CREATED","payload":{"id":177,"name":"First",
+                "description":"Product","imageUrl":"image","value":10.50}}
+                """;
+        var second = first.replace("CREATED", "UPDATED").replace("601", "602").replace("First", "Second");
+        for (int i = 1; i <= 3; i++) {
+            var record = new Document(product).append("_id", "tp-query:2:" + (600 + i))
+                    .append("offset", 600L + i).append("message", i == 1 ? first : second)
+                    .append("attempts", 3).append("deadLetteredAt", new java.util.Date());
+            if (i == 3) {
+                record.append("replayVersion", 1L);
+            }
+            records.insertOne(record);
+        }
+        var body = """
+                [{"stage":"projection","sourceId":"tp-query:2:602","productKey":"177","replayVersion":0},
+                 {"stage":"projection","sourceId":"tp-query:2:601","productKey":"177","replayVersion":0},
+                 {"stage":"projection","sourceId":"tp-query:2:603","productKey":"177","replayVersion":0}]
+                """;
+        try (var client = HttpClient.newHttpClient()) {
+            var url = URI.create("http://localhost:" + port + "/internal/quarantine/reprocess/batch");
+            var req = HttpRequest.newBuilder(url).header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(body));
+            var read = HttpResponse.BodyHandlers.ofString();
+            var authorized = req.build();
+            var response = client.send(authorized, read);
+            assertEquals(200, response.statusCode());
+            assertEquals("2", response.body());
+            assertEquals("0", client.send(authorized, read).body());
+            assertEquals(400, client.send(req.POST(HttpRequest.BodyPublishers.ofString("[]")).build(), read).statusCode());
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> {
+                assertEquals("Second", reads.findById(177).orElseThrow().name());
+                assertEquals(1, records.countDocuments(product));
+            });
+            assertEquals("tp-query:2:603", records.find(product).first().getString("_id"));
+        } finally {
+            records.deleteMany(product);
+        }
+    }
+
+    @Test
+    void selectsUnclaimedVersionsByCursorAndRejectsInvalidScopes(@Autowired MongoTemplate mongo,
+            @Autowired ObjectMapper mapper) throws Exception {
+        var records = mongo.getCollection("projection_inbox");
+        var product = new Document("productKey", "178");
+        for (int i = 1; i <= 3; i++) {
+            var record = new Document(product).append("_id", "tp-query:3:" + i)
+                    .append("offset", (long) i).append("message", "private").append("replayVersion", 7L)
+                    .append("deadLetteredAt", new java.util.Date());
+            if (i == 2) {
+                record.append("claim", "reserved");
+            }
+            records.insertOne(record);
+        }
+        try (var client = HttpClient.newHttpClient()) {
+            var url = "http://localhost:" + port + "/internal/quarantine/reprocess/candidates";
+            var builder = HttpRequest.newBuilder(URI.create(url));
+            var read = HttpResponse.BodyHandlers.ofString();
+            for (var params : List.of("?productId=-1", "?before=bad")) {
+                assertEquals(400, client.send(builder.uri(URI.create(url + params)).build(), read).statusCode());
+            }
+            var request = builder.uri(URI.create(url + "?productId=178&before=tp-query:3:3")).build();
+            var response = client.send(request, read);
+            assertEquals(200, response.statusCode());
+            var versions = mapper.readTree(response.body());
+            assertEquals(1, versions.size());
+            assertEquals("tp-query:3:1", versions.get(0).path("sourceId").asString());
+            assertEquals(7, versions.get(0).path("replayVersion").asInt());
+            assertFalse(response.body().contains("private"));
+            var all = client.send(builder.uri(URI.create(url)).build(), read);
+            assertTrue(mapper.readTree(all.body()).size() >= 2);
+        } finally {
+            records.deleteMany(product);
+        }
+    }
+
+    private HttpResponse<String> list(String params) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/quarantine?" + params))
+                .GET().build();
         try (var client = HttpClient.newHttpClient()) {
             return client.send(request, HttpResponse.BodyHandlers.ofString());
         }
     }
 
-    private HttpRequest correction(String body, String token) {
-        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/dlt/payload"))
-                .header("Content-Type", "application/json").header("Authorization", "Bearer " + token)
+    private HttpRequest correction(String body) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/quarantine/payload"))
+                .header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString(body)).build();
     }
 
-    private HttpRequest request(String body, String token) {
-        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/dlt/reprocess"))
-                .header("Content-Type", "application/json").header("Authorization", "Bearer " + token)
+    private HttpRequest request(String body) {
+        return HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/internal/quarantine/reprocess"))
+                .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build();
     }
 

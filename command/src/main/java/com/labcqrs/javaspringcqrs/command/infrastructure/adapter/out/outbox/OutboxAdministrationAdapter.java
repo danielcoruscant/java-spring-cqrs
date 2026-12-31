@@ -1,5 +1,6 @@
 package com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox;
 
+import java.util.List;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -11,13 +12,15 @@ import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.TransactionTimedOutException;
 
-import com.labcqrs.javaspringcqrs.command.application.exception.DltUnavailableException;
 import com.labcqrs.javaspringcqrs.command.application.exception.PayloadCorrectionException;
+import com.labcqrs.javaspringcqrs.command.application.exception.QuarantineOperationUnavailableException;
 import com.labcqrs.javaspringcqrs.command.application.exception.QuarantineUnavailableException;
+import com.labcqrs.javaspringcqrs.command.application.exception.ReplayUnavailableException;
 import com.labcqrs.javaspringcqrs.command.application.port.out.QuarantineSource;
 import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayOutbox;
 import com.labcqrs.javaspringcqrs.common.delivery.PayloadCorrection;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
+import com.labcqrs.javaspringcqrs.common.delivery.ReplayRequest;
 
 import lombok.RequiredArgsConstructor;
 
@@ -45,12 +48,22 @@ public class OutboxAdministrationAdapter implements QuarantineSource, ReplayOutb
     }
 
     /** Violações de integridade e erros de SQL seguem o tratamento padrão do servidor. */
-    private <T> T execute(Supplier<T> operation, Function<RuntimeException, DltUnavailableException> unavailable) {
+    private <T> T execute(Supplier<T> operation, Function<RuntimeException, QuarantineOperationUnavailableException> unavailable) {
         try {
             return operation.get();
         } catch (TransientDataAccessException | RecoverableDataAccessException | DataAccessResourceFailureException
                 | CannotCreateTransactionException | TransactionTimedOutException | TransactionSystemException ex) {
             throw unavailable.apply(ex);
         }
+    }
+
+    @Override
+    public List<ReplayRequest> candidates(Integer productId, String before) {
+        return execute(() -> replay.candidates(productId, before), QuarantineUnavailableException::new);
+    }
+
+    @Override
+    public int requeueBatch(List<ReplayRequest> selection) {
+        return execute(() -> replay.requeueBatch(selection), ReplayUnavailableException::new);
     }
 }

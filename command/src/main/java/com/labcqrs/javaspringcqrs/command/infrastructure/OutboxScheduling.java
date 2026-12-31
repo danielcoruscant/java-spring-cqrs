@@ -5,8 +5,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
- * Ativa o agendamento da publicação da outbox por padrão. A propriedade {@code outbox.scheduling.enabled}
- * permite desativá-lo.
+ * Agenda a publicação por polling ou a limpeza, o monitoramento e a recuperação em CDC.
+ * A propriedade {@code outbox.scheduling.enabled} desativa todos esses agendamentos.
  */
 @Configuration
 @EnableScheduling

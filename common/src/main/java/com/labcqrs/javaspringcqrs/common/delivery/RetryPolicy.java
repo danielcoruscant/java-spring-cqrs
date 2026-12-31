@@ -3,19 +3,11 @@ package com.labcqrs.javaspringcqrs.common.delivery;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.random.RandomGenerator;
 
-/**
- * Define limites independentes para o processamento normal e o envio ao tópico de erros (DLT). A primeira
- * tentativa conta nos dois limites.
- */
-public record RetryPolicy(int maxAttempts, long initialDelayMs, long maxDelayMs, int maxDltAttempts) {
-    /** Usa o mesmo limite nas duas etapas quando o limite da DLT é omitido. */
-    public RetryPolicy(int maxAttempts, long initialDelayMs, long maxDelayMs) {
-        this(maxAttempts, initialDelayMs, maxDelayMs, maxAttempts);
-    }
-
+/** Backoff exponencial com jitter e limite que inclui a primeira tentativa. */
+public record RetryPolicy(int maxAttempts, long initialDelayMs, long maxDelayMs) {
     /** Exige limites e intervalos positivos, com espera máxima igual ou superior à inicial. */
     public RetryPolicy {
-        if (maxAttempts < 1 || maxDltAttempts < 1 || initialDelayMs < 1 || maxDelayMs < initialDelayMs) {
+        if (maxAttempts < 1 || initialDelayMs < 1 || maxDelayMs < initialDelayMs) {
             throw new IllegalArgumentException("Invalid delivery retry configuration");
         }
     }

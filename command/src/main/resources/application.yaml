@@ -2,6 +2,10 @@ server:
   port: 8080
 
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 3
   datasource:
     url: jdbc:mysql://localhost:3306/command
     username: root
@@ -15,6 +19,14 @@ spring:
       use-big-decimal-for-floats: true
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:192.168.200.20:9092}
+    consumer:
+      enable-auto-commit: false
+      auto-offset-reset: earliest
+      isolation-level: read_committed
+      key-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.ByteArrayDeserializer
+    listener:
+      ack-mode: record
     producer:
       acks: all
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
@@ -25,14 +37,39 @@ spring:
         delivery.timeout.ms: 14000
 
 outbox:
+  publisher:
+    strategy: ${OUTBOX_PUBLISHER_STRATEGY:polling}
   batch-size: ${OUTBOX_BATCH_SIZE:100}
+  cdc:
+    retention-seconds: ${OUTBOX_CDC_RETENTION_SECONDS:3600}
+    cleanup-interval-ms: ${OUTBOX_CDC_CLEANUP_INTERVAL_MS:10000}
+    batch-size: ${OUTBOX_CDC_BATCH_SIZE:1000}
+    recovery:
+      enabled: ${CDC_RECOVERY_ENABLED:true}
+      interval-ms: ${CDC_RECOVERY_INTERVAL_MS:5000}
+      max-attempts: ${CDC_RECOVERY_MAX_ATTEMPTS:5}
+      initial-delay-ms: ${CDC_RECOVERY_INITIAL_DELAY_MS:20000}
+      max-delay-ms: ${CDC_RECOVERY_MAX_DELAY_MS:300000}
+      stable-ms: ${CDC_RECOVERY_STABLE_MS:60000}
+      alert-url: ${CDC_RECOVERY_ALERT_URL:}
+    monitor:
+      enabled: ${CDC_MONITOR_ENABLED:true}
+      connect-url: ${CDC_CONNECT_URL:http://localhost:8083}
+      interval-ms: ${CDC_MONITOR_INTERVAL_MS:30000}
+      max-binlog-bytes: ${CDC_MAX_BINLOG_BYTES:67108864}
+      max-pending: ${CDC_MAX_PENDING:1000}
+      max-age-seconds: ${CDC_MAX_AGE_SECONDS:300}
 
 delivery:
   replay:
-    token: ${DLT_REPLAY_TOKEN:}
-    query-url: ${DLT_QUERY_URL:http://localhost:8082}
+    query-url: ${QUARANTINE_QUERY_URL:${DLT_QUERY_URL:http://localhost:8082}}
   retry:
     max-attempts: 5
-    max-dlt-attempts: ${DLT_MAX_ATTEMPTS:5}
     initial-delay-ms: 1000
     max-delay-ms: 30000
+
+quarantine:
+  replay:
+    reservation:
+      lease-duration: ${QUARANTINE_REPLAY_LEASE_DURATION:90s}
+      heartbeat-interval: ${QUARANTINE_REPLAY_HEARTBEAT_INTERVAL:30s}

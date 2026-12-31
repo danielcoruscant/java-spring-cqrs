@@ -22,11 +22,6 @@ interface OutboxRepository extends Repository<OutboxEntry, Long> {
             -- Ignora eventos em quarentena e aguarda o horário da próxima tentativa.
             WHERE current_event.dead_lettered_at IS NULL
               AND (current_event.next_attempt_at IS NULL OR current_event.next_attempt_at <= :now)
-              -- Uma falha definitiva da DLT exige reprocessamento manual.
-              AND NOT EXISTS (
-                  SELECT 1 FROM pending_dlt_events pending
-                  WHERE pending.event_id = current_event.id
-              )
               -- Um evento anterior do mesmo produto bloqueia seus sucessores
               -- mesmo se aguarda nova tentativa, reprocessamento manual ou está em quarentena.
               AND NOT EXISTS (

@@ -22,7 +22,7 @@ class OutboxPublisherTest {
 
     private OutboxPublisher publisher(int batchSize) {
         return new OutboxPublisher(mock(), transactions, mock(), new ObjectMapper(),
-                new RetryPolicy(5, 1000, 30000), mock(), batchSize);
+                new RetryPolicy(5, 1000, 30000), batchSize);
     }
 
     @ParameterizedTest

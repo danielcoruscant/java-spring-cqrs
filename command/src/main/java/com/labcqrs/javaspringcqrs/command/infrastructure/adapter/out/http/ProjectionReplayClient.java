@@ -1,6 +1,7 @@
 package com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.http;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -27,21 +28,19 @@ import com.labcqrs.javaspringcqrs.common.delivery.ReplayRequest;
 public class ProjectionReplayClient implements QuarantineSource, ReplayProjection {
     private final RestClient client;
 
-    /** Configura o token Bearer e limita o tempo de conexão e de leitura. */
-    public ProjectionReplayClient(@Value("${delivery.replay.query-url}") String queryUrl,
-            @Value("${delivery.replay.token}") String token) {
+    /** Configura o endereço interno e limita o tempo de conexão e de leitura. */
+    public ProjectionReplayClient(@Value("${delivery.replay.query-url}") String queryUrl) {
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(2));
         factory.setReadTimeout(Duration.ofSeconds(5));
-        client = RestClient.builder().baseUrl(queryUrl).requestFactory(factory)
-                .defaultHeaders(headers -> headers.setBearerAuth(token)).build();
+        client = RestClient.builder().baseUrl(queryUrl).requestFactory(factory).build();
     }
 
     /** Busca a faixa solicitada da quarentena e trata a ausência de resposta como falha. */
     @Override
     public QuarantineSlice fetch(Integer productId, int offset, int limit) {
         try {
-            var slice = client.get().uri(uri -> uri.path("/internal/dlt")
+            var slice = client.get().uri(uri -> uri.path("/internal/quarantine")
                     .queryParam("offset", offset).queryParam("limit", limit)
                     .queryParamIfPresent("productId", Optional.ofNullable(productId)).build())
                     .retrieve().body(QuarantineSlice.class);
@@ -57,7 +56,7 @@ public class ProjectionReplayClient implements QuarantineSource, ReplayProjectio
     @Override
     public boolean correctPayload(PayloadCorrection request) {
         try {
-            var status = client.put().uri("/internal/dlt/payload")
+            var status = client.put().uri("/internal/quarantine/payload")
                     .contentType(MediaType.APPLICATION_JSON).body(request)
                     .retrieve().toBodilessEntity().getStatusCode();
             if (!status.equals(HttpStatus.NO_CONTENT)) {
@@ -78,7 +77,7 @@ public class ProjectionReplayClient implements QuarantineSource, ReplayProjectio
     public boolean requeue(String sourceId, String productKey, long version) {
         var request = new ReplayRequest("projection", sourceId, productKey, version);
         try {
-            var status = client.post().uri("/internal/dlt/reprocess")
+            var status = client.post().uri("/internal/quarantine/reprocess")
                     .contentType(MediaType.APPLICATION_JSON).body(request)
                     .retrieve().toBodilessEntity().getStatusCode();
             if (status.equals(HttpStatus.ACCEPTED)) {
@@ -88,6 +87,45 @@ public class ProjectionReplayClient implements QuarantineSource, ReplayProjectio
                 return false;
             }
             throw new RestClientException("Unexpected projection replay response: " + status);
+        } catch (RestClientException ex) {
+            throw new ReplayUnavailableException(ex);
+        }
+    }
+
+    @Override
+    public List<ReplayRequest> candidates(Integer productId, String before) {
+        try {
+            var items = client.get().uri(uri -> uri.path("/internal/quarantine/reprocess/candidates")
+                    .queryParamIfPresent("productId", Optional.ofNullable(productId))
+                    .queryParamIfPresent("before", Optional.ofNullable(before)).build())
+                    .retrieve().body(ReplayRequest[].class);
+            if (items == null || items.length > QuarantineSlice.MAX_SIZE) {
+                throw new RestClientException("Invalid projection batch selection");
+            }
+            for (var item : items) {
+                if (item == null || !"projection".equals(item.stage())
+                        || productId != null && !productId.toString().equals(item.productKey())
+                        || before != null && item.sourceId().compareTo(before) >= 0) {
+                    throw new RestClientException("Unexpected projection identity");
+                }
+            }
+            return List.of(items);
+        } catch (RestClientException ex) {
+            throw new QuarantineUnavailableException(ex);
+        }
+    }
+
+    @Override
+    public int requeueBatch(List<ReplayRequest> selection) {
+        try {
+            var response = client.post().uri("/internal/quarantine/reprocess/batch")
+                    .contentType(MediaType.APPLICATION_JSON).body(selection)
+                    .retrieve().toEntity(Integer.class);
+            Integer count = response.getBody();
+            if (!response.getStatusCode().equals(HttpStatus.OK) || count == null || count < 0 || count > selection.size()) {
+                throw new RestClientException("Invalid projection batch response");
+            }
+            return count;
         } catch (RestClientException ex) {
             throw new ReplayUnavailableException(ex);
         }

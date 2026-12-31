@@ -38,8 +38,6 @@ class RetryPolicyTest {
     @Test
     void rejectsInconsistentLimits() {
         assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(0, 1, 2));
-        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(2, 1, 2, 0));
-        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(2, 1, 2, -1));
         assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(1, 0, 2));
         assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(1, 3, 2));
     }

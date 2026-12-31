@@ -8,12 +8,12 @@ import java.util.List;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.aggregation.Aggregation;
-import org.springframework.data.mongodb.core.aggregation.ConditionalOperators;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.stereotype.Service;
 
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantineSlice;
 import com.labcqrs.javaspringcqrs.common.delivery.QuarantinedEvent;
+import com.labcqrs.javaspringcqrs.common.delivery.ReplayRequest;
 
 import lombok.RequiredArgsConstructor;
 
@@ -23,9 +23,23 @@ import lombok.RequiredArgsConstructor;
 public class ProjectionQuarantine {
     private final MongoTemplate mongo;
 
-    /** Inclui tanto os envios confirmados à DLT quanto as falhas definitivas desse envio. */
     static Criteria awaitingReplay() {
-        return new Criteria().orOperator(where("deadLetteredAt").ne(null), where("pendingDlt").ne(null));
+        return where("deadLetteredAt").ne(null);
+    }
+
+    /** O cursor só determina a seleção. O worker continua ordenando por offset dentro do produto. */
+    public List<ReplayRequest> candidates(Integer productId, String before) {
+        var filter = awaitingReplay().and("claim").is(null);
+        if (productId != null) {
+            filter.and("productKey").is(productId.toString());
+        }
+        if (before != null) {
+            filter.and("_id").lt(before);
+        }
+        var rows = query(filter).with(Sort.by(Sort.Direction.DESC, "_id")).limit(QuarantineSlice.MAX_SIZE);
+        rows.fields().include("_id", "productKey", "replayVersion");
+        return mongo.find(rows, PendingProjection.class).stream()
+                .map(e -> new ReplayRequest("projection", e.id, e.productKey, e.replayVersion)).toList();
     }
 
     /**
@@ -47,13 +61,12 @@ public class ProjectionQuarantine {
         var pipeline = Aggregation.newAggregation(
                 Aggregation.match(filter),
                 Aggregation.project("_id", "productKey", "replayVersion", "deadLetteredAt", "attempts",
-                        "lastError", "pendingDlt")
-                        .and(ConditionalOperators.ifNull("pendingDlt.since").thenValueOf("deadLetteredAt")).as("since"),
-                Aggregation.sort(Sort.Direction.DESC, "since", "_id"),
+                        "lastError"),
+                Aggregation.sort(Sort.Direction.DESC, "deadLetteredAt", "_id"),
                 Aggregation.skip(offset), Aggregation.limit(limit));
         var content = mongo.aggregate(pipeline, PendingProjection.class, PendingProjection.class).getMappedResults().stream()
                 .map(e -> new QuarantinedEvent("projection", e.id, e.productKey, e.replayVersion,
-                        e.deadLetteredAt, e.attempts, e.lastError, e.pendingDlt))
+                        e.deadLetteredAt, e.attempts, e.lastError))
                 .toList();
         return new QuarantineSlice(content, total);
     }

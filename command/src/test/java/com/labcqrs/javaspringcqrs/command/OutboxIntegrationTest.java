@@ -3,15 +3,17 @@ package com.labcqrs.javaspringcqrs.command;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.when;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -48,20 +50,28 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
+import com.labcqrs.javaspringcqrs.command.application.BatchReplayHandler;
+import com.labcqrs.javaspringcqrs.command.application.exception.ReplayUnavailableException;
 import com.labcqrs.javaspringcqrs.command.application.port.in.CommandBus;
 import com.labcqrs.javaspringcqrs.command.application.port.in.command.CreateProduct;
 import com.labcqrs.javaspringcqrs.command.application.port.in.command.CreateReview;
+import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayOutbox;
+import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayProjection;
+import com.labcqrs.javaspringcqrs.command.application.port.out.ReplayReservations;
+import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.LegacyOutboxQuarantine;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxPublisher;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxQuarantine;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox.OutboxReplay;
 import com.labcqrs.javaspringcqrs.common.delivery.PayloadCorrection;
+import com.labcqrs.javaspringcqrs.common.delivery.ReplayRequest;
 
 import jakarta.persistence.EntityManager;
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "outbox.scheduling.enabled=false", "outbox.batch-size=1",
-        "delivery.retry.max-dlt-attempts=2", "delivery.retry.initial-delay-ms=30000" })
+        "outbox.publisher.strategy=polling", "outbox.scheduling.enabled=false", "outbox.batch-size=1",
+        "quarantine.replay.reservation.lease-duration=2s", "quarantine.replay.reservation.heartbeat-interval=150ms",
+        "delivery.retry.initial-delay-ms=30000" })
 @EmbeddedKafka(partitions = 1, topics = "tp-query", bootstrapServersProperty = "spring.kafka.bootstrap-servers")
 @Testcontainers(disabledWithoutDocker = true)
 class OutboxIntegrationTest {
@@ -91,8 +101,8 @@ class OutboxIntegrationTest {
 
     @BeforeEach
     void clearDatabase() {
+        db.update("delete from quarantine_replay_reservations");
         db.update("delete from product_creation_requests");
-        db.update("delete from pending_dlt_events");
         db.update("delete from outbox_events");
         db.update("delete from reviews");
         db.update("delete from products");
@@ -230,12 +240,12 @@ class OutboxIntegrationTest {
     }
 
     @Test
-    void onlyOneCorrectionWinsAndKeepsThePendingDltHold(@Autowired OutboxReplay replay,
+    void onlyOneCorrectionWinsAndKeepsTheQuarantine(@Autowired OutboxReplay replay,
             @Autowired OutboxQuarantine quarantine) throws Exception {
         commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
         int product = db.queryForObject("select id from products", Integer.class);
         long source = db.queryForObject("select id from outbox_events", Long.class);
-        db.update("update outbox_events set attempts=5, dlt_failures=2");
+        db.update("update outbox_events set attempts=5");
         publisher.publishPending();
         var start = new CountDownLatch(1);
         try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -261,7 +271,7 @@ class OutboxIntegrationTest {
         publisher.publishPending();
         var held = quarantine.fetch(product, 0, 10).content().getFirst();
         assertEquals(1L, held.replayVersion());
-        assertEquals(2, held.pendingDlt().failures());
+        assertTrue(held.deadLetteredAt() != null);
         assertFalse(replay.requeue(source, product, 0));
         assertTrue(replay.requeue(source, product, 1));
     }
@@ -298,47 +308,195 @@ class OutboxIntegrationTest {
     }
 
     @Test
+    void migratesLegacyHoldsWithoutChangingEventIdentity(@Autowired LegacyOutboxQuarantine migration,
+            @Autowired OutboxQuarantine quarantine, @Autowired OutboxReplay replay) {
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
+        int product = db.queryForObject("select id from products", Integer.class);
+        long source = db.queryForObject("select id from outbox_events", Long.class);
+        db.execute("alter table outbox_events add dlt_failures integer not null default 0");
+        db.execute("""
+                create table pending_dlt_events (event_id bigint primary key, pending_since datetime(6),
+                foreign key (event_id) references outbox_events(id))
+                """);
+        db.update("insert into pending_dlt_events values (?, current_timestamp(6))", source);
+        commands.execute(new CreateProduct("B", "Description", "image", BigDecimal.ONE));
+        db.update("update outbox_events set replay_version=3, dlt_failures=1 where id <> ?", source);
+        migration.afterSingletonsInstantiated();
+        migration.afterSingletonsInstantiated();
+        assertEquals(2, quarantine.fetch(null, 0, 10).totalElements());
+        assertTrue(replay.requeue(source, product, 0));
+        publisher.publishPending();
+        assertEquals(1, db.queryForObject("select count(*) from outbox_events", Integer.class));
+        assertEquals(3, quarantine.fetch(null, 0, 10).content().getFirst().replayVersion());
+    }
+
+    @Test
+    void concurrentBatchesReleaseEachVersionOnceAndLaterRequestsIncludeNewFailures(@Autowired BatchReplayHandler handler)
+            throws Exception {
+        for (int i = 0; i < 3; i++) {
+            commands.execute(new CreateProduct("Product" + i, "Description", "image", BigDecimal.ONE));
+        }
+        db.update("update outbox_events set attempts=5, dead_lettered_at=current_timestamp");
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var calls = java.util.stream.IntStream.range(0, 6).mapToObj(i -> pool.submit(() -> {
+                start.await();
+                return handler.execute(null, "outbox");
+            })).toList();
+            start.countDown();
+            int requeued = 0;
+            for (var call : calls) {
+                var result = call.get(10, TimeUnit.SECONDS);
+                assertEquals(result.selected(), result.requeued() + result.skipped());
+                requeued += result.requeued();
+            }
+            assertEquals(3, requeued);
+        }
+        db.update("update outbox_events set attempts=5, dead_lettered_at=current_timestamp");
+        assertEquals(3, handler.execute(null, "outbox").requeued());
+        assertEquals(0, db.queryForObject("select count(*) from quarantine_replay_reservations", Integer.class));
+        assertEquals(3, db.queryForObject(
+                "select count(*) from outbox_events where dead_lettered_at is null and replay_version=2", Integer.class));
+    }
+
+    @Test
+    void partialFailureImmediatelyFreesReservationsAndPreservesCompletedWork(
+            @Autowired ReplayReservations reservations, @Autowired ReplayOutbox outbox) {
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
+        db.update("update outbox_events set attempts=5, dead_lettered_at=current_timestamp");
+        var projection = mock(ReplayProjection.class);
+        var page = List.of(new ReplayRequest("projection", "tp-query:0:9", "42", 0L));
+        when(projection.candidates(null, null)).thenReturn(page);
+        when(projection.requeueBatch(page))
+                .thenThrow(new ReplayUnavailableException(new IllegalStateException("query offline")))
+                .thenReturn(1);
+        var handler = new BatchReplayHandler(reservations, outbox, projection);
+
+        assertThrows(ReplayUnavailableException.class, () -> handler.execute(null, null));
+        assertEquals(0, db.queryForObject("select count(*) from quarantine_replay_reservations", Integer.class));
+        assertEquals(1, db.queryForObject(
+                "select count(*) from outbox_events where dead_lettered_at is null and replay_version=1", Integer.class));
+
+        var next = handler.execute(null, null);
+        assertEquals(1, next.selected());
+        assertEquals(1, next.requeued());
+        assertEquals(0, db.queryForObject("select count(*) from quarantine_replay_reservations", Integer.class));
+    }
+
+    @Test
+    void overlappingScopesSkipActiveReservationsAndRecoverAbandonedOnes(
+            @Autowired ReplayReservations reservations, @Autowired BatchReplayHandler handler) {
+        commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
+        int product = db.queryForObject("select id from products", Integer.class);
+        String source = db.queryForObject("select id from outbox_events", String.class);
+        var held = new ReplayRequest("outbox", source, Integer.toString(product), 0L);
+        commands.execute(new CreateProduct("B", "Description", "image", BigDecimal.ONE));
+        db.update("update outbox_events set attempts=5, dead_lettered_at=current_timestamp");
+        try (var active = reservations.open()) {
+            assertEquals(List.of(held), active.reserve(List.of(held)));
+            db.update("update quarantine_replay_reservations set reserved_at=TIMESTAMPADD(SECOND,-91,CURRENT_TIMESTAMP)");
+            var global = handler.execute(null, "outbox");
+            assertEquals(1, global.skipped());
+            assertEquals(1, global.requeued());
+            active.checkOwnership();
+            assertEquals(0, handler.execute(product, "outbox").requeued());
+            db.update("update quarantine_replay_reservations set expires_at=CURRENT_TIMESTAMP(6)");
+            assertEquals(1, handler.execute(product, "outbox").requeued());
+            assertThrows(ReplayUnavailableException.class, active::checkOwnership);
+        }
+        assertEquals(0, db.queryForObject("select count(*) from quarantine_replay_reservations", Integer.class));
+    }
+
+    @Test
+    void heartbeatProtectsBlockedReplayPastOriginalExpiry(@Autowired ReplayReservations reservations,
+            @Autowired ReplayOutbox outbox) throws Exception {
+        var projection = mock(ReplayProjection.class);
+        var page = List.of(new ReplayRequest("projection", "tp-query:0:9", "42", 0L));
+        var started = new CountDownLatch(1);
+        var finish = new CountDownLatch(1);
+        when(projection.candidates(null, null)).thenReturn(page);
+        when(projection.candidates(42, null)).thenReturn(page);
+        when(projection.requeueBatch(page)).thenAnswer(call -> {
+            started.countDown();
+            assertTrue(finish.await(10, TimeUnit.SECONDS));
+            return 1;
+        });
+        var handler = new BatchReplayHandler(reservations, outbox, projection);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var running = pool.submit(() -> handler.execute(null, "projection"));
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                Thread.sleep(Duration.ofMillis(2200));
+                assertEquals(1, db.queryForObject("""
+                        SELECT COUNT(*) FROM quarantine_replay_reservations
+                        WHERE TIMESTAMPADD(SECOND, 2, reserved_at) < CURRENT_TIMESTAMP(6)
+                        AND expires_at > CURRENT_TIMESTAMP(6)
+                        """, Integer.class));
+                assertEquals(1, handler.execute(42, "projection").skipped());
+            } finally {
+                finish.countDown();
+            }
+            assertEquals(1, running.get(5, TimeUnit.SECONDS).requeued());
+        }
+        verify(projection).requeueBatch(page);
+        assertEquals(0, db.queryForObject("select count(*) from quarantine_replay_reservations", Integer.class));
+    }
+
+    @Test
+    void previousOwnerCannotRenewOrReleaseReassignedRows(@Autowired ReplayReservations reservations) {
+        var page = List.of(new ReplayRequest("outbox", "1", "42", 0L), new ReplayRequest("outbox", "2", "42", 0L));
+        try (var replacement = reservations.open()) {
+            try (var original = reservations.open()) {
+                assertEquals(page, original.reserve(page));
+                db.update("update quarantine_replay_reservations set expires_at=CURRENT_TIMESTAMP(6) where event_key='outbox/1/0'");
+                var expired = List.of(page.getFirst());
+                assertEquals(expired, replacement.reserve(page));
+                assertThrows(ReplayUnavailableException.class, original::checkOwnership);
+            }
+            replacement.checkOwnership();
+            assertEquals(1, db.queryForObject("select count(*) from quarantine_replay_reservations", Integer.class));
+        }
+    }
+
+    @Test
     void manualHoldRollsBackWithTheOutboxTransaction(@Autowired TransactionTemplate transactions,
             @Autowired OutboxQuarantine quarantine) {
         commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
         // A row left by an older deployment already exceeded the new budget.
-        db.update("update outbox_events set attempts=5, dlt_failures=6");
+        db.update("update outbox_events set attempts=5");
         transactions.executeWithoutResult(status -> {
             publisher.publishPending();
             assertEquals(1, quarantine.fetch(null, 0, 10).totalElements());
             status.setRollbackOnly();
         });
-        assertEquals(0, db.queryForObject("select count(*) from pending_dlt_events", Integer.class));
+        assertEquals(0, db.queryForObject("select count(*) from outbox_events where dead_lettered_at is not null", Integer.class));
         assertEquals(1, db.queryForObject("select count(*) from outbox_events", Integer.class));
         publisher.publishPending();
-        assertEquals(6, quarantine.fetch(null, 0, 10).content().getFirst().pendingDlt().failures());
-        verify(kafka, never()).send(eq("tp-query.DLT"), any(), any());
+        assertEquals(5, quarantine.fetch(null, 0, 10).content().getFirst().attempts());
+        verify(kafka, never()).send(any(), any(), any());
     }
 
     @Test
-    void persistsFailedDltAndKeepsSuccessorsBlockedUntilManualReplay(@Autowired OutboxReplay replay,
+    void persistsQuarantineAndKeepsSuccessorsBlockedUntilManualReplay(@Autowired OutboxReplay replay,
             @Autowired OutboxQuarantine quarantine) throws Exception {
         commands.execute(new CreateProduct("A", "Description", "image", BigDecimal.ONE));
         int id = db.queryForObject("select id from products", Integer.class);
         long source = db.queryForObject("select id from outbox_events", Long.class);
         db.update("update outbox_events set attempts=5, last_error='original'");
         commands.execute(new CreateReview(id, "User", 5));
-        doThrow(new IllegalStateException("offline")).when(kafka).send(eq("tp-query.DLT"), any(), any());
         publisher.publishPending();
-        assertEquals(0, quarantine.fetch(id, 0, 20).totalElements());
-        db.update("update outbox_events set next_attempt_at=null where id=?", source);
-        publisher.publishPending();
+        assertEquals(1, quarantine.fetch(id, 0, 20).totalElements());
         commands.execute(new CreateProduct("B", "Description", "image", BigDecimal.ONE));
         publisher.publishPending();
         publisher.publishPending();
-        verify(kafka, times(2)).send(eq("tp-query.DLT"), any(), any());
+        verify(kafka, times(1)).send(eq("tp-query"), any(), any());
         assertEquals(List.of(id, id), db.queryForList("select product_id from outbox_events", Integer.class));
         var item = quarantine.fetch(id, 0, 20).content().getFirst();
-        assertEquals(2, item.pendingDlt().failures());
+        assertEquals(5, item.attempts());
         assertEquals("original", item.error());
-        assertEquals(source, db.queryForObject("select event_id from pending_dlt_events", Long.class));
+        assertEquals(Long.toString(source), item.sourceId());
         assertSingleReplay(replay, source, id);
-        assertEquals(0, db.queryForObject("select count(*) from pending_dlt_events", Integer.class));
+        assertEquals(0, db.queryForObject("select count(*) from outbox_events where dead_lettered_at is not null", Integer.class));
         assertEquals(1L, db.queryForObject("select replay_version from outbox_events where id=?", Long.class, source));
         publisher.publishPending();
         publisher.publishPending();

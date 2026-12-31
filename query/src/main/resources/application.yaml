@@ -12,6 +12,7 @@ spring:
     consumer:
       group-id: labcqrs-group
       enable-auto-commit: false
+      isolation-level: read_committed
       auto-offset-reset: earliest
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
@@ -27,10 +28,7 @@ spring:
         delivery.timeout.ms: 14000
 
 delivery:
-  replay:
-    token: ${DLT_REPLAY_TOKEN:}
   retry:
     max-attempts: 5
-    max-dlt-attempts: ${DLT_MAX_ATTEMPTS:5}
     initial-delay-ms: 1000
     max-delay-ms: 30000

@@ -2,6 +2,7 @@ package com.labcqrs.javaspringcqrs.command.infrastructure.adapter.out.outbox;
 
 import java.time.Instant;
 
+import com.labcqrs.javaspringcqrs.common.domain.event.CommandEvent;
 import com.labcqrs.javaspringcqrs.common.domain.event.EventType;
 
 import jakarta.persistence.Column;
@@ -14,6 +15,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Index;
 import jakarta.persistence.Table;
 import lombok.NoArgsConstructor;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Evento persistido até a confirmação da publicação normal. O ID gerado define a sequência usada pela
@@ -38,10 +40,7 @@ class OutboxEntry {
     String payload;
 
     @Column(nullable = false, columnDefinition = "integer default 0")
-    // Contabiliza separadamente as falhas de publicação normal e as de envio à DLT.
     int attempts;
-    @Column(nullable = false, columnDefinition = "integer default 0")
-    int dltFailures;
     @Column(nullable = false, columnDefinition = "bigint default 0")
     // Distingue ciclos de quarentena sem alterar a sequência do evento.
     long replayVersion;
@@ -49,6 +48,11 @@ class OutboxEntry {
     @Column(name = "dead_lettered_at")
     Instant deadLetteredAt;
     String lastError;
+
+    /** Contrato de transporte único, inclusive para o payload numérico de exclusão. */
+    String message(ObjectMapper mapper) {
+        return mapper.writeValueAsString(new CommandEvent<>(id, eventType, mapper.readTree(payload)));
+    }
 
     /** Registra o produto, o tipo e o conteúdo serializado para a primeira publicação. */
     OutboxEntry(int productId, EventType eventType, String payload) {

@@ -15,7 +15,6 @@ import com.labcqrs.javaspringcqrs.common.domain.event.EventType;
 import com.labcqrs.javaspringcqrs.common.domain.event.ProductEventPayload;
 import com.labcqrs.javaspringcqrs.common.domain.event.ReviewEventPayload;
 
-import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import tools.jackson.databind.ObjectMapper;
 
@@ -26,8 +25,8 @@ import tools.jackson.databind.ObjectMapper;
 @Repository
 @RequiredArgsConstructor
 class JpaEventOutbox implements EventOutbox {
-    private final EntityManager entities;
     private final ObjectMapper mapper;
+    private final PublicationStrategy publication;
 
     /** Exige uma transação ativa e grava o conteúdo do evento com o ID do produto usado como chave Kafka. */
     @Override
@@ -46,7 +45,7 @@ class JpaEventOutbox implements EventOutbox {
                 yield new OutboxEntry(review.productId(), EventType.REVIEW_CREATED, mapper.writeValueAsString(payload));
             }
         };
-        entities.persist(entry);
+        publication.store(entry);
     }
 
     /** Serializa os campos compartilhados pelos eventos de criação e atualização. */

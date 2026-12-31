@@ -19,13 +19,12 @@ class ProjectionReplayControllerTest {
     @Test
     void invalidCorrectionReturnsBadRequestWithoutExposingPayloadDetails() throws Exception {
         var replay = mock(ProjectionReplay.class);
-        var controller = new ProjectionReplayController(replay, mock(ProjectionQuarantine.class), "test");
+        var controller = new ProjectionReplayController(replay, mock(ProjectionQuarantine.class));
         var mvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new ProjectionReplayExceptionHandler()).build();
         when(replay.correctPayload(any())).thenThrow(new InvalidPayloadCorrectionException("Invalid payload"));
 
-        mvc.perform(put("/internal/dlt/payload").header("Authorization", "Bearer test")
-                        .contentType(MediaType.APPLICATION_JSON).content("""
+        mvc.perform(put("/internal/quarantine/payload").contentType(MediaType.APPLICATION_JSON).content("""
                                 {"stage":"projection","sourceId":"tp-query:0:2","productKey":"42",
                                  "replayVersion":0,"payload":43}
                                 """))

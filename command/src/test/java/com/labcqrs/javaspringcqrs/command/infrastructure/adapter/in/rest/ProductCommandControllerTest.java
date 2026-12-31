@@ -13,6 +13,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import com.labcqrs.javaspringcqrs.command.application.IdempotencyConflictException;
 import com.labcqrs.javaspringcqrs.command.application.ProductNotFoundException;
+import com.labcqrs.javaspringcqrs.command.application.exception.PublicationPendingException;
 import com.labcqrs.javaspringcqrs.command.application.port.in.CommandBus;
 import com.labcqrs.javaspringcqrs.command.infrastructure.adapter.in.rest.handler.ProductCommandExceptionHandler;
 
@@ -25,6 +26,7 @@ class ProductCommandControllerTest {
         doThrow(new IdempotencyConflictException())
                 .doThrow(new ProductNotFoundException(42))
                 .doThrow(new IllegalArgumentException("Invalid rating"))
+                .doThrow(new PublicationPendingException(42))
                 .when(commands).execute(any());
 
         mvc.perform(post("/api/v1/products").header("Idempotency-Key", "key")
@@ -37,5 +39,6 @@ class ProductCommandControllerTest {
                 """);
         mvc.perform(review).andExpect(status().isNotFound()).andExpect(content().string(""));
         mvc.perform(review).andExpect(status().isBadRequest()).andExpect(content().string(""));
+        mvc.perform(review).andExpect(status().isServiceUnavailable()).andExpect(content().string(""));
     }
 }

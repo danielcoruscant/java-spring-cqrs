@@ -6,24 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import java.time.Instant;
 import java.util.List;
 
-import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import tools.jackson.databind.json.JsonMapper;
 
 class QuarantineSliceTest {
-    @Test
-    void pendingDltIdentifiesTheFailedStageAndKeepsTheReplayContract() {
-        var mapper = JsonMapper.builder().build();
-        var pending = new PendingDlt(Instant.EPOCH, 4, "TimeoutException");
-        var event = new QuarantinedEvent("projection", "tp-query:0:3", "42", 1, null, 5, "InvalidRating", pending);
-        var json = mapper.writeValueAsString(event);
-        assertEquals(event, mapper.readValue(json, QuarantinedEvent.class));
-        assertEquals(new ReplayRequest("projection", "tp-query:0:3", "42", 1L),
-                mapper.readValue(json, ReplayRequest.class));
-    }
-
     @ParameterizedTest
     @CsvSource({ "outbox,87", "projection,tp-query:1:42" })
     void listingRetainsExactReplayIdentityWithoutPayload(String stage, String sourceId) {

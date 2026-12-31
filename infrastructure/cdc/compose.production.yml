@@ -1,0 +1,11 @@
+# Sobreposição para executar os workers contra infraestrutura externa.
+services:
+  connect:
+    depends_on: !reset {}
+    environment:
+      BOOTSTRAP_SERVERS: ${CDC_KAFKA_BOOTSTRAP_SERVERS:?Informe os brokers externos}
+      CDC_MYSQL_HOST: ${CDC_MYSQL_HOST:?Informe o MySQL de produção}
+      CDC_MYSQL_PASSWORD: ${CDC_MYSQL_PASSWORD:?Provisione o segredo do leitor}
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: 3
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: 3

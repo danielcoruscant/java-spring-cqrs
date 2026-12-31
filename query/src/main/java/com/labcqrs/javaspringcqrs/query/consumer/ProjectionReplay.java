@@ -3,7 +3,10 @@ package com.labcqrs.javaspringcqrs.query.consumer;
 import static org.springframework.data.mongodb.core.query.Criteria.where;
 import static org.springframework.data.mongodb.core.query.Query.query;
 
+import java.util.List;
+
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
@@ -66,10 +69,20 @@ public class ProjectionReplay {
         if (eligible == null) {
             return false;
         }
-        var reset = new Update().set("attempts", 0).set("dltFailures", 0)
-                .unset("deadLetteredAt").unset("pendingDlt").unset("lastError").currentDate("nextAttemptAt")
-                .inc("replayVersion", 1L);
-        return mongo.updateFirst(eligible, reset, PendingProjection.class).getModifiedCount() == 1;
+        return mongo.updateFirst(eligible, reset(), PendingProjection.class).getModifiedCount() == 1;
+    }
+
+    /** Libera versões em uma única operação. A escolha do menor offset continua em readyHeads. */
+    public int requeueBatch(List<ReplayRequest> selection) {
+        var versions = selection.stream()
+                .map(item -> retained(item.sourceId(), item.productKey(), item.replayVersion())).toList();
+        var eligible = query(new Criteria().orOperator(versions));
+        return Math.toIntExact(mongo.updateMulti(eligible, reset(), PendingProjection.class).getModifiedCount());
+    }
+
+    private Update reset() {
+        return new Update().set("attempts", 0).unset("deadLetteredAt").unset("lastError")
+                .currentDate("nextAttemptAt").inc("replayVersion", 1L);
     }
 
     /** A escrita condicional impede que duas operações sobre a mesma versão tenham efeito. */
@@ -80,7 +93,11 @@ public class ProjectionReplay {
         if (head == null || !head.id.equals(sourceId)) {
             return null;
         }
-        var eligible = where("_id").is(head.id).and("productKey").is(productKey)
+        return query(retained(sourceId, productKey, version));
+    }
+
+    private Criteria retained(String sourceId, String productKey, long version) {
+        var eligible = where("_id").is(sourceId).and("productKey").is(productKey)
                 .and("claim").is(null).andOperator(ProjectionQuarantine.awaitingReplay());
         // Mensagens anteriores ao controle de versão pertencem ao ciclo zero.
         if (version == 0) {
@@ -88,6 +105,6 @@ public class ProjectionReplay {
         } else {
             eligible.and("replayVersion").is(version);
         }
-        return query(eligible);
+        return eligible;
     }
 }

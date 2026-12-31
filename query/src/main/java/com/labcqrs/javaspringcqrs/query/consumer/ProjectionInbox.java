@@ -31,9 +31,11 @@ import tools.jackson.databind.ObjectMapper;
 class ProjectionInbox {
     private final MongoTemplate mongo;
     private final ObjectMapper mapper;
+    private final LegacyProjectionQuarantine legacy;
 
     /** Cria índices para selecionar a primeira mensagem de cada produto e consultar a quarentena. */
     void ensureIndex() {
+        legacy.migrate();
         mongo.indexOps(PendingProjection.class).createIndex(
                 new Index().on("productKey", Direction.ASC).on("offset", Direction.ASC));
         mongo.indexOps(PendingProjection.class).createIndex(
@@ -49,7 +51,7 @@ class ProjectionInbox {
         mongo.upsert(query(where("_id").is(id)), new Update()
                 .setOnInsert("productKey", key).setOnInsert("offset", record.offset())
                 .setOnInsert("message", record.value()).setOnInsert("nextAttemptAt", Instant.now())
-                .setOnInsert("attempts", 0).setOnInsert("dltFailures", 0), PendingProjection.class);
+                .setOnInsert("attempts", 0), PendingProjection.class);
     }
 
     /** Extrai o ID do produto quando o produtor antigo omitiu a chave Kafka. */
@@ -82,7 +84,7 @@ class ProjectionInbox {
      */
     PendingProjection claim(String id, Instant now) {
         var eligible = query(where("_id").is(id).and("nextAttemptAt").lte(now)
-                .and("deadLetteredAt").is(null).and("pendingDlt").is(null));
+                .and("deadLetteredAt").is(null));
         var lease = new Update().set("claim", UUID.randomUUID().toString()).set("nextAttemptAt", now.plusSeconds(90));
         return mongo.findAndModify(eligible, lease, FindAndModifyOptions.options().returnNew(true),
                 PendingProjection.class);
@@ -96,9 +98,8 @@ class ProjectionInbox {
     /** Libera a reserva e salva os contadores, a próxima tentativa e o estado da quarentena. */
     void release(PendingProjection entry) {
         var update = new Update().unset("claim").set("attempts", entry.attempts)
-                .set("dltFailures", entry.dltFailures).set("lastError", entry.lastError)
-                .set("nextAttemptAt", entry.nextAttemptAt).set("deadLetteredAt", entry.deadLetteredAt)
-                .set("pendingDlt", entry.pendingDlt);
+                .set("lastError", entry.lastError)
+                .set("nextAttemptAt", entry.nextAttemptAt).set("deadLetteredAt", entry.deadLetteredAt);
         mongo.updateFirst(owned(entry), update, PendingProjection.class);
     }
 

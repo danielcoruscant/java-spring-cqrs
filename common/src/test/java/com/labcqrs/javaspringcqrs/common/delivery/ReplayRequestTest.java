@@ -1,9 +1,7 @@
 package com.labcqrs.javaspringcqrs.common.delivery;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -30,19 +28,11 @@ class ReplayRequestTest {
     }
 
     @Test
-    void readsLegacyDeadLetters() {
+    void readsLegacyReplayIdentity() {
         var legacy = JsonMapper.builder().build().readValue("""
                 {"stage":"outbox","sourceId":"5","productKey":"42","attempts":5,
                  "error":"TimeoutException","originalMessage":"{}"}
-                """, DeadLetter.class);
+                """, ReplayRequest.class);
         assertEquals(0L, legacy.replayVersion());
-    }
-
-    @Test
-    void requiresExplicitToken() {
-        assertFalse(ReplayAccess.authorized("", "Bearer "));
-        assertFalse(ReplayAccess.authorized("configured", null));
-        assertFalse(ReplayAccess.authorized("configured", "Bearer wrong"));
-        assertTrue(ReplayAccess.authorized("configured", "Bearer configured"));
     }
 }
