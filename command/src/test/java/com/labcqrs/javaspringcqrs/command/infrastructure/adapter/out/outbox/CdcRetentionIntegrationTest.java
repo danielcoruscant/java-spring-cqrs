@@ -41,6 +41,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
         brokerProperties = { "transaction.state.log.replication.factor=1", "transaction.state.log.min.isr=1" })
 @Testcontainers(disabledWithoutDocker = true)
 class CdcRetentionIntegrationTest {
+    @SuppressWarnings("resource")
     @Container
     static final GenericContainer<?> MYSQL = new GenericContainer<>(
             "mysql@sha256:fc2e8fbc84d4faa389a761fa6033df1b4a40b21b4dc50b69eb5c2a8b0ac8adc3")

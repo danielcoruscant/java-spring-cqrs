@@ -30,6 +30,8 @@ public class OutboxQuarantine {
         }
         long total = count.getSingleResult();
         var content = rows.setFirstResult(offset).setMaxResults(limit).getResultList();
-        return new QuarantineSlice(content.stream().map(OutboxQuarantineRow::summary).toList(), total);
+        return new QuarantineSlice(content.stream()
+                .map(row -> java.util.Objects.requireNonNull(row).summary())
+                .toList(), total);
     }
 }
